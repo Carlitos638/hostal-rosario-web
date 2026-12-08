@@ -1,0 +1,3435 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Building2,
+  BedDouble,
+  UserPlus,
+  ClipboardCheck,
+  Settings,
+  LogOut,
+  LogIn,
+  ShieldCheck,
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  QrCode,
+  Banknote,
+  Wrench,
+  Sparkles,
+  Search,
+  History,
+  UserCheck,
+  Lock,
+  Plus,
+  RefreshCw,
+  Eye,
+  X,
+  Info,
+} from 'lucide-react';
+
+// ============================================================================
+// 1. ARQUITECTURA DE DATOS (ANCLAJE AL DIAGRAMA DE DOMINIO UML)
+// ============================================================================
+
+export type RolUsuario = 'PROPIETARIA' | 'RECEPCIONISTA';
+
+export interface Usuario {
+  id: string;
+  nombre: string;
+  username: string;
+  password: string;
+  rol: RolUsuario;
+  activo: boolean;
+}
+
+export type TipoBano = 'PRIVADO' | 'COMPARTIDO';
+export type EstadoHabitacion = 'DISPONIBLE' | 'OCUPADA' | 'EN_LIMPIEZA' | 'EN_MANTENIMIENTO';
+
+export interface Habitacion {
+  id: string;
+  numero: string; // '01' .. '13'
+  tipoBano: TipoBano;
+  estado: EstadoHabitacion;
+}
+
+export interface Huesped {
+  id: string;
+  nombreCompleto: string;
+  ci: string;
+  fechaNacimiento: string; // YYYY-MM-DD
+  edad: number;
+  tieneAcompanante: boolean;
+  acompananteNombre?: string;
+  acompananteCi?: string;
+}
+
+export type ModalidadHospedaje = 'MOMENTANEO' | 'PERNOCTE';
+export type UnidadCobro = 'POR_HABITACION' | 'POR_PERSONA';
+
+export interface Tarifa {
+  id: string;
+  modalidad: ModalidadHospedaje;
+  tipoBano: TipoBano;
+  importe: number; // En Bolivianos (Bs.)
+  unidadCobro: UnidadCobro;
+  fechaVigencia: string; // YYYY-MM-DD
+  vigente: boolean;
+}
+
+export type MedioPago = 'EFECTIVO' | 'QR';
+export type EstadoPago = 'PENDIENTE' | 'CONFIRMADO';
+
+export interface Pago {
+  id: string;
+  estadiaId: string;
+  concepto: 'INICIAL' | 'RECARGO_SALIDA';
+  importe: number;
+  medioPago: MedioPago;
+  estado: EstadoPago;
+  fechaHora: string;
+  verificadoPor: string;
+}
+
+export type EstadoEstadia = 'ACTIVA' | 'FINALIZADA';
+
+export interface Estadia {
+  id: string;
+  habitacionId: string;
+  habitacionNumero: string;
+  tipoBano: TipoBano;
+  huesped: Huesped;
+  modalidad: ModalidadHospedaje;
+  fechaIngreso: string; // YYYY-MM-DD
+  horaIngreso: string; // HH:mm
+  tarifaAplicada: number;
+  cantidadPersonas: number;
+  importeInicial: number;
+  pagoInicialId: string;
+  fechaSalida?: string;
+  horaSalida?: string;
+  recargoCalculado: number;
+  detalleRecargo?: string;
+  pagoRecargoId?: string;
+  importeTotal: number;
+  estado: EstadoEstadia;
+  responsableIngreso: string;
+  responsableSalida?: string;
+}
+
+export type EstadoMantenimiento = 'PENDIENTE' | 'EN_REPARACION' | 'REPARADO';
+
+export interface Mantenimiento {
+  id: string;
+  habitacionId: string;
+  habitacionNumero: string;
+  descripcionDesperfecto: string;
+  observaciones: string;
+  fechaReporte: string;
+  estado: EstadoMantenimiento;
+  comunicacionPropietaria: 'REGISTRADA' | 'PENDIENTE';
+  reportadoPor: string;
+}
+
+export interface RegistroActividad {
+  id: string;
+  fechaHora: string;
+  operacion: string;
+  habitacionNumero: string;
+  responsable: string;
+  detalle?: string;
+}
+
+// ============================================================================
+// 2. DATOS INICIALES (REGLAS DE NEGOCIO: 13 HABITACIONES, 5 PRIVADAS / 8 COMPART.)
+// ============================================================================
+
+const SEED_USUARIOS: Usuario[] = [
+  {
+    id: 'USR-01',
+    nombre: 'Rosario Paredes Choque (Propietaria)',
+    username: 'propietaria',
+    password: '123',
+    rol: 'PROPIETARIA',
+    activo: true,
+  },
+  {
+    id: 'USR-02',
+    nombre: 'Recepcionista Turno Día',
+    username: 'recepcion',
+    password: '123',
+    rol: 'RECEPCIONISTA',
+    activo: true,
+  },
+];
+
+// 5 habitaciones con baño privado (01-05) y 8 con baño compartido (06-13)
+const SEED_HABITACIONES: Habitacion[] = [
+  { id: 'HAB-01', numero: '01', tipoBano: 'PRIVADO', estado: 'DISPONIBLE' },
+  { id: 'HAB-02', numero: '02', tipoBano: 'PRIVADO', estado: 'OCUPADA' },
+  { id: 'HAB-03', numero: '03', tipoBano: 'PRIVADO', estado: 'DISPONIBLE' },
+  { id: 'HAB-04', numero: '04', tipoBano: 'PRIVADO', estado: 'EN_LIMPIEZA' },
+  { id: 'HAB-05', numero: '05', tipoBano: 'PRIVADO', estado: 'DISPONIBLE' },
+  { id: 'HAB-06', numero: '06', tipoBano: 'COMPARTIDO', estado: 'OCUPADA' },
+  { id: 'HAB-07', numero: '07', tipoBano: 'COMPARTIDO', estado: 'DISPONIBLE' },
+  { id: 'HAB-08', numero: '08', tipoBano: 'COMPARTIDO', estado: 'DISPONIBLE' },
+  { id: 'HAB-09', numero: '09', tipoBano: 'COMPARTIDO', estado: 'EN_MANTENIMIENTO' },
+  { id: 'HAB-10', numero: '10', tipoBano: 'COMPARTIDO', estado: 'DISPONIBLE' },
+  { id: 'HAB-11', numero: '11', tipoBano: 'COMPARTIDO', estado: 'DISPONIBLE' },
+  { id: 'HAB-12', numero: '12', tipoBano: 'COMPARTIDO', estado: 'DISPONIBLE' },
+  { id: 'HAB-13', numero: '13', tipoBano: 'COMPARTIDO', estado: 'DISPONIBLE' },
+];
+
+const SEED_TARIFAS: Tarifa[] = [
+  {
+    id: 'TAR-01',
+    modalidad: 'MOMENTANEO',
+    tipoBano: 'COMPARTIDO',
+    importe: 40,
+    unidadCobro: 'POR_HABITACION',
+    fechaVigencia: '2025-01-01',
+    vigente: true,
+  },
+  {
+    id: 'TAR-02',
+    modalidad: 'MOMENTANEO',
+    tipoBano: 'PRIVADO',
+    importe: 60,
+    unidadCobro: 'POR_HABITACION',
+    fechaVigencia: '2025-01-01',
+    vigente: true,
+  },
+  {
+    id: 'TAR-03',
+    modalidad: 'PERNOCTE',
+    tipoBano: 'COMPARTIDO',
+    importe: 50,
+    unidadCobro: 'POR_PERSONA',
+    fechaVigencia: '2025-01-01',
+    vigente: true,
+  },
+  {
+    id: 'TAR-04',
+    modalidad: 'PERNOCTE',
+    tipoBano: 'PRIVADO',
+    importe: 80,
+    unidadCobro: 'POR_PERSONA',
+    fechaVigencia: '2025-01-01',
+    vigente: true,
+  },
+];
+
+// ============================================================================
+// 3. LÓGICA DE NEGOCIO Y UTILIDADES (CÁLCULOS, VALIDACIONES, FECHAS)
+// ============================================================================
+
+function getHoyISO(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getHoraActual(): string {
+  const now = new Date();
+  const h = String(now.getHours()).padStart(2, '0');
+  const m = String(now.getMinutes()).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
+function formatearFechaHoraDisplay(fechaISO: string, hora: string): string {
+  const [y, m, d] = fechaISO.split('-');
+  return `${d}/${m}/${y} ${hora}`;
+}
+
+function calcularEdad(fechaNacimientoISO: string): number {
+  if (!fechaNacimientoISO) return 0;
+  const hoy = new Date();
+  const nac = new Date(fechaNacimientoISO + 'T00:00:00');
+  let edad = hoy.getFullYear() - nac.getFullYear();
+  const mes = hoy.getMonth() - nac.getMonth();
+  if (mes < 0 || (mes === 0 && hoy.getDate() < nac.getDate())) {
+    edad--;
+  }
+  return edad;
+}
+
+/**
+ * RF-05: Calcular el importe del hospedaje según modalidad, tipo de habitación y tarifa vigente.
+ * - Momentáneo: duración inicial de 2 horas, se cobra por habitación.
+ * - Pernocte: se cobra por persona (1 o 2 si tiene acompañante).
+ */
+function calcularImporteHospedaje(
+  tarifa: Tarifa | undefined,
+  tieneAcompanante: boolean
+): { importe: number; personas: number } {
+  if (!tarifa) return { importe: 0, personas: 1 };
+  const personas = tieneAcompanante ? 2 : 1;
+  if (tarifa.modalidad === 'MOMENTANEO') {
+    return { importe: tarifa.importe, personas };
+  }
+  return { importe: tarifa.importe * personas, personas };
+}
+
+/**
+ * RF-06: Calcular automáticamente los recargos del hospedaje momentáneo:
+ * - Dos horas iniciales (120 minutos)
+ * - Diez minutos de tolerancia (hasta 130 minutos sin recargo)
+ * - Bs. 20 por cada hora adicional conforme a los puntos de corte establecidos:
+ *   * 0 a 130 min (<= 2h 10m): Bs. 0
+ *   * 131 a 190 min (2h 11m a 3h 10m): 1 hora adicional -> Bs. 20
+ *   * 191 a 250 min (3h 11m a 4h 10m): 2 horas adicionales -> Bs. 40
+ *   * Y así sucesivamente (+60 min por punto de corte).
+ */
+function calcularRecargoSalida(
+  estadia: Estadia,
+  fechaSalida: string,
+  horaSalida: string
+): {
+  minutosTranscurridos: number;
+  textoTranscurrido: string;
+  horasAdicionales: number;
+  recargo: number;
+  detalle: string;
+} {
+  const inicio = new Date(`${estadia.fechaIngreso}T${estadia.horaIngreso}:00`);
+  const fin = new Date(`${fechaSalida}T${horaSalida}:00`);
+
+  const diffMs = fin.getTime() - inicio.getTime();
+  const minutosTranscurridos = Math.max(0, Math.floor(diffMs / 60000));
+
+  const horas = Math.floor(minutosTranscurridos / 60);
+  const mins = minutosTranscurridos % 60;
+  const textoTranscurrido = `${horas} h ${mins} min (${minutosTranscurridos} min)`;
+
+  if (estadia.modalidad === 'PERNOCTE') {
+    return {
+      minutosTranscurridos,
+      textoTranscurrido,
+      horasAdicionales: 0,
+      recargo: 0,
+      detalle: 'Modalidad Pernocte: sin recargo por fracción horaria.',
+    };
+  }
+
+  const limiteConTolerancia = 120 + 10; // 130 minutos (2 horas + 10 min tolerancia)
+  if (minutosTranscurridos <= limiteConTolerancia) {
+    return {
+      minutosTranscurridos,
+      textoTranscurrido,
+      horasAdicionales: 0,
+      recargo: 0,
+      detalle: 'Dentro de las 2 horas iniciales + 10 min de tolerancia.',
+    };
+  }
+
+  const minutosExcedentes = minutosTranscurridos - limiteConTolerancia;
+  const horasAdicionales = Math.ceil(minutosExcedentes / 60);
+  const recargo = horasAdicionales * 20;
+
+  return {
+    minutosTranscurridos,
+    textoTranscurrido,
+    horasAdicionales,
+    recargo,
+    detalle: `Exceso sobre 2h 10m: ${horasAdicionales} hora(s) adicional(es) × Bs. 20 = Bs. ${recargo}.`,
+  };
+}
+
+// ============================================================================
+// 4. CAPA DE PERSISTENCIA (LOCALSTORAGE)
+// ============================================================================
+
+const STORAGE_KEYS = {
+  HABITACIONES: 'hrpc_habitaciones_v1',
+  TARIFAS: 'hrpc_tarifas_v1',
+  ESTADIAS: 'hrpc_estadias_v1',
+  PAGOS: 'hrpc_pagos_v1',
+  MANTENIMIENTOS: 'hrpc_mantenimientos_v1',
+  ACTIVIDADES: 'hrpc_actividades_v1',
+  USUARIOS: 'hrpc_usuarios_v1',
+  SESION: 'hrpc_sesion_v1',
+};
+
+function loadFromStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function createInitialData() {
+  const hoy = getHoyISO();
+  const ahora = new Date();
+  const hace2h30 = new Date(ahora.getTime() - 150 * 60000);
+  const horaMomentaneo = `${String(hace2h30.getHours()).padStart(2, '0')}:${String(
+    hace2h30.getMinutes()
+  ).padStart(2, '0')}`;
+
+  const seedEstadias: Estadia[] = [
+    {
+      id: 'EST-001',
+      habitacionId: 'HAB-02',
+      habitacionNumero: '02',
+      tipoBano: 'PRIVADO',
+      huesped: {
+        id: 'HUE-001',
+        nombreCompleto: 'Carlos Mamani Quispe',
+        ci: '6845120 LP',
+        fechaNacimiento: '1992-05-14',
+        edad: 32,
+        tieneAcompanante: true,
+        acompananteNombre: 'Lucía Condori Vela',
+        acompananteCi: '7091234 LP',
+      },
+      modalidad: 'MOMENTANEO',
+      fechaIngreso: hoy,
+      horaIngreso: horaMomentaneo,
+      tarifaAplicada: 60,
+      cantidadPersonas: 2,
+      importeInicial: 60,
+      pagoInicialId: 'PAG-001',
+      recargoCalculado: 0,
+      importeTotal: 60,
+      estado: 'ACTIVA',
+      responsableIngreso: 'Recepcionista Turno Día',
+    },
+    {
+      id: 'EST-002',
+      habitacionId: 'HAB-06',
+      habitacionNumero: '06',
+      tipoBano: 'COMPARTIDO',
+      huesped: {
+        id: 'HUE-002',
+        nombreCompleto: 'Jorge Luis Flores Ticona',
+        ci: '4920183 OR',
+        fechaNacimiento: '1988-11-03',
+        edad: 36,
+        tieneAcompanante: false,
+      },
+      modalidad: 'PERNOCTE',
+      fechaIngreso: hoy,
+      horaIngreso: '20:15',
+      tarifaAplicada: 50,
+      cantidadPersonas: 1,
+      importeInicial: 50,
+      pagoInicialId: 'PAG-002',
+      recargoCalculado: 0,
+      importeTotal: 50,
+      estado: 'ACTIVA',
+      responsableIngreso: 'Recepcionista Turno Día',
+    },
+  ];
+
+  const seedPagos: Pago[] = [
+    {
+      id: 'PAG-001',
+      estadiaId: 'EST-001',
+      concepto: 'INICIAL',
+      importe: 60,
+      medioPago: 'EFECTIVO',
+      estado: 'CONFIRMADO',
+      fechaHora: formatearFechaHoraDisplay(hoy, horaMomentaneo),
+      verificadoPor: 'Recepcionista Turno Día',
+    },
+    {
+      id: 'PAG-002',
+      estadiaId: 'EST-002',
+      concepto: 'INICIAL',
+      importe: 50,
+      medioPago: 'QR',
+      estado: 'CONFIRMADO',
+      fechaHora: formatearFechaHoraDisplay(hoy, '20:15'),
+      verificadoPor: 'Recepcionista Turno Día',
+    },
+  ];
+
+  const seedMantenimientos: Mantenimiento[] = [
+    {
+      id: 'MNT-001',
+      habitacionId: 'HAB-09',
+      habitacionNumero: '09',
+      descripcionDesperfecto: 'Fuga de agua en grifo de lavamanos y cambio de chapa.',
+      observaciones: 'Detectado tras inspección de limpieza.',
+      fechaReporte: hoy,
+      estado: 'EN_REPARACION',
+      comunicacionPropietaria: 'REGISTRADA',
+      reportadoPor: 'Recepcionista Turno Día',
+    },
+  ];
+
+  const seedActividades: RegistroActividad[] = [
+    {
+      id: 'ACT-01',
+      fechaHora: formatearFechaHoraDisplay(hoy, horaMomentaneo),
+      operacion: 'Ingreso (Momentáneo)',
+      habitacionNumero: '02',
+      responsable: 'Recepcionista Turno Día',
+      detalle: 'Huésped: Carlos Mamani Quispe',
+    },
+    {
+      id: 'ACT-02',
+      fechaHora: formatearFechaHoraDisplay(hoy, '20:15'),
+      operacion: 'Ingreso (Pernocte)',
+      habitacionNumero: '06',
+      responsable: 'Recepcionista Turno Día',
+      detalle: 'Huésped: Jorge Luis Flores Ticona',
+    },
+    {
+      id: 'ACT-03',
+      fechaHora: formatearFechaHoraDisplay(hoy, '18:30'),
+      operacion: 'Mantenimiento reportado',
+      habitacionNumero: '09',
+      responsable: 'Recepcionista Turno Día',
+      detalle: 'Fuga de agua en grifo de lavamanos',
+    },
+  ];
+
+  return { seedEstadias, seedPagos, seedMantenimientos, seedActividades };
+}
+
+// ============================================================================
+// 5. COMPONENTE PRINCIPAL DE LA APLICACIÓN
+// ============================================================================
+
+type VistaActiva = 'PANEL' | 'REGISTRO' | 'ESTADIAS' | 'ADMINISTRACION';
+
+export default function App() {
+  const initialData = useMemo(() => createInitialData(), []);
+
+  // Estado persistente
+  const [usuarios, setUsuarios] = useState<Usuario[]>(() =>
+    loadFromStorage(STORAGE_KEYS.USUARIOS, SEED_USUARIOS)
+  );
+  const [usuarioActual, setUsuarioActual] = useState<Usuario | null>(() =>
+    loadFromStorage<Usuario | null>(STORAGE_KEYS.SESION, null)
+  );
+  const [habitaciones, setHabitaciones] = useState<Habitacion[]>(() =>
+    loadFromStorage(STORAGE_KEYS.HABITACIONES, SEED_HABITACIONES)
+  );
+  const [tarifas, setTarifas] = useState<Tarifa[]>(() =>
+    loadFromStorage(STORAGE_KEYS.TARIFAS, SEED_TARIFAS)
+  );
+  const [estadias, setEstadias] = useState<Estadia[]>(() =>
+    loadFromStorage(STORAGE_KEYS.ESTADIAS, initialData.seedEstadias)
+  );
+  const [pagos, setPagos] = useState<Pago[]>(() =>
+    loadFromStorage(STORAGE_KEYS.PAGOS, initialData.seedPagos)
+  );
+  const [mantenimientos, setMantenimientos] = useState<Mantenimiento[]>(() =>
+    loadFromStorage(STORAGE_KEYS.MANTENIMIENTOS, initialData.seedMantenimientos)
+  );
+  const [actividades, setActividades] = useState<RegistroActividad[]>(() =>
+    loadFromStorage(STORAGE_KEYS.ACTIVIDADES, initialData.seedActividades)
+  );
+
+  // Sincronización con localStorage
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.HABITACIONES, JSON.stringify(habitaciones));
+  }, [habitaciones]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.TARIFAS, JSON.stringify(tarifas));
+  }, [tarifas]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.ESTADIAS, JSON.stringify(estadias));
+  }, [estadias]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.PAGOS, JSON.stringify(pagos));
+  }, [pagos]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.MANTENIMIENTOS, JSON.stringify(mantenimientos));
+  }, [mantenimientos]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.ACTIVIDADES, JSON.stringify(actividades));
+  }, [actividades]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.USUARIOS, JSON.stringify(usuarios));
+  }, [usuarios]);
+
+  useEffect(() => {
+    if (usuarioActual) {
+      localStorage.setItem(STORAGE_KEYS.SESION, JSON.stringify(usuarioActual));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.SESION);
+    }
+  }, [usuarioActual]);
+
+  // Navegación y notificaciones
+  const [vistaActiva, setVistaActiva] = useState<VistaActiva>('PANEL');
+  const [habitacionPreseleccionada, setHabitacionPreseleccionada] = useState<string>('');
+  const [estadiaPreseleccionada, setEstadiaPreseleccionada] = useState<string>('');
+  const [notificacion, setNotificacion] = useState<{
+    tipo: 'EXITO' | 'ERROR' | 'INFO';
+    mensaje: string;
+  } | null>(null);
+
+  const mostrarNotificacion = (tipo: 'EXITO' | 'ERROR' | 'INFO', mensaje: string) => {
+    setNotificacion({ tipo, mensaje });
+    setTimeout(() => {
+      setNotificacion((prev) => (prev?.mensaje === mensaje ? null : prev));
+    }, 5500);
+  };
+
+  const registrarActividad = (
+    operacion: string,
+    habitacionNumero: string,
+    detalle?: string
+  ) => {
+    const nueva: RegistroActividad = {
+      id: `ACT-${Date.now()}`,
+      fechaHora: formatearFechaHoraDisplay(getHoyISO(), getHoraActual()),
+      operacion,
+      habitacionNumero,
+      responsable: usuarioActual?.nombre || 'Sistema',
+      detalle,
+    };
+    setActividades((prev) => [nueva, ...prev].slice(0, 25));
+  };
+
+  // Reiniciar datos de demostración si se desea
+  const restaurarDatosDemo = () => {
+    const fresh = createInitialData();
+    setHabitaciones(SEED_HABITACIONES);
+    setTarifas(SEED_TARIFAS);
+    setEstadias(fresh.seedEstadias);
+    setPagos(fresh.seedPagos);
+    setMantenimientos(fresh.seedMantenimientos);
+    setActividades(fresh.seedActividades);
+    mostrarNotificacion('INFO', 'Datos de demostración restaurados correctamente.');
+  };
+
+  // Si no hay sesión iniciada, mostrar pantalla de autenticación
+  if (!usuarioActual) {
+    return (
+      <PantallaLogin
+        usuarios={usuarios}
+        onLogin={(usr) => {
+          setUsuarioActual(usr);
+          setVistaActiva('PANEL');
+          mostrarNotificacion('EXITO', `Bienvenido(a), ${usr.nombre}.`);
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-100 text-slate-800 flex flex-col font-sans">
+      {/* BARRA DE NAVEGACIÓN SUPERIOR (SEGÚN MOCKUPS 4.6) */}
+      <header className="bg-slate-900 text-white shadow-md sticky top-0 z-30">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between py-3 gap-3">
+            {/* Marca del Hostal */}
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="bg-amber-500/20 border border-amber-400/40 p-2 rounded-lg">
+                  <Building2 className="w-6 h-6 text-amber-400" />
+                </div>
+                <div>
+                  <h1 className="text-sm sm:text-base font-bold tracking-wide uppercase text-white">
+                    Hostal Rosario Paredes Choque
+                  </h1>
+                  <p className="text-xs text-slate-400">
+                    Sistema Web de Gestión Operativa
+                  </p>
+                </div>
+              </div>
+
+              {/* Botón Salir en móvil */}
+              <button
+                onClick={() => setUsuarioActual(null)}
+                className="md:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600/80 text-xs font-medium text-slate-200 transition"
+                title="Cerrar sesión"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Salir
+              </button>
+            </div>
+
+            {/* Menú de 4 Vistas Principales */}
+            <nav className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <button
+                onClick={() => setVistaActiva('PANEL')}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer ${
+                  vistaActiva === 'PANEL'
+                    ? 'bg-amber-500 text-slate-950 font-semibold shadow-sm'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <BedDouble className="w-4 h-4" />
+                <span>Panel Principal</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setHabitacionPreseleccionada('');
+                  setVistaActiva('REGISTRO');
+                }}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer ${
+                  vistaActiva === 'REGISTRO'
+                    ? 'bg-amber-500 text-slate-950 font-semibold shadow-sm'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>Registro de Hospedaje</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setEstadiaPreseleccionada('');
+                  setVistaActiva('ESTADIAS');
+                }}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer ${
+                  vistaActiva === 'ESTADIAS'
+                    ? 'bg-amber-500 text-slate-950 font-semibold shadow-sm'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <ClipboardCheck className="w-4 h-4" />
+                <span>Control de Estadías</span>
+              </button>
+
+              <button
+                onClick={() => setVistaActiva('ADMINISTRACION')}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer ${
+                  vistaActiva === 'ADMINISTRACION'
+                    ? 'bg-amber-500 text-slate-950 font-semibold shadow-sm'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <Settings className="w-4 h-4" />
+                <span>Administración</span>
+              </button>
+            </nav>
+
+            {/* Perfil y cierre de sesión (Desktop) */}
+            <div className="hidden md:flex items-center gap-3 pl-3 border-l border-slate-700">
+              <div className="text-right">
+                <p className="text-xs font-semibold text-white leading-tight">
+                  {usuarioActual.nombre}
+                </p>
+                <span
+                  className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider mt-0.5 ${
+                    usuarioActual.rol === 'PROPIETARIA'
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                      : 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                  }`}
+                >
+                  {usuarioActual.rol}
+                </span>
+              </div>
+              <button
+                onClick={() => setUsuarioActual(null)}
+                className="p-2 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white transition cursor-pointer"
+                title="Cerrar sesión"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* NOTIFICACIÓN FLOTANTE */}
+      {notificacion && (
+        <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 mt-4">
+          <div
+            className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border shadow-sm text-sm font-medium ${
+              notificacion.tipo === 'EXITO'
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                : notificacion.tipo === 'ERROR'
+                ? 'bg-rose-50 border-rose-300 text-rose-900'
+                : 'bg-sky-50 border-sky-300 text-sky-900'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              {notificacion.tipo === 'EXITO' && (
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+              )}
+              {notificacion.tipo === 'ERROR' && (
+                <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+              )}
+              {notificacion.tipo === 'INFO' && (
+                <Info className="w-5 h-5 text-sky-600 shrink-0" />
+              )}
+              <span>{notificacion.mensaje}</span>
+            </div>
+            <button
+              onClick={() => setNotificacion(null)}
+              className="p-1 rounded hover:bg-black/5 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* CONTENIDO PRINCIPAL */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        {vistaActiva === 'PANEL' && (
+          <VistaPanelPrincipal
+            habitaciones={habitaciones}
+            estadias={estadias}
+            pagos={pagos}
+            actividades={actividades}
+            usuarioActual={usuarioActual}
+            onNavegar={(vista, paramId) => {
+              if (vista === 'REGISTRO' && paramId) setHabitacionPreseleccionada(paramId);
+              if (vista === 'ESTADIAS' && paramId) setEstadiaPreseleccionada(paramId);
+              setVistaActiva(vista);
+            }}
+            onRestaurarDemo={restaurarDatosDemo}
+          />
+        )}
+
+        {vistaActiva === 'REGISTRO' && (
+          <VistaRegistroHospedaje
+            habitaciones={habitaciones}
+            tarifas={tarifas}
+            usuarioActual={usuarioActual}
+            habitacionPreseleccionada={habitacionPreseleccionada}
+            onRegistrarHospedaje={(nuevaEstadia, nuevoPago) => {
+              setEstadias((prev) => [nuevaEstadia, ...prev]);
+              setPagos((prev) => [nuevoPago, ...prev]);
+              setHabitaciones((prev) =>
+                prev.map((h) =>
+                  h.id === nuevaEstadia.habitacionId ? { ...h, estado: 'OCUPADA' } : h
+                )
+              );
+              registrarActividad(
+                `Ingreso (${
+                  nuevaEstadia.modalidad === 'MOMENTANEO' ? 'Momentáneo' : 'Pernocte'
+                })`,
+                nuevaEstadia.habitacionNumero,
+                `Huésped: ${nuevaEstadia.huesped.nombreCompleto} | Pago: Bs. ${nuevoPago.importe} (${nuevoPago.medioPago})`
+              );
+              mostrarNotificacion(
+                'EXITO',
+                `Hospedaje registrado en Habitación N.° ${nuevaEstadia.habitacionNumero}. Estado actualizado a OCUPADA.`
+              );
+              setVistaActiva('PANEL');
+            }}
+            onError={(msg) => mostrarNotificacion('ERROR', msg)}
+            onCancelar={() => setVistaActiva('PANEL')}
+          />
+        )}
+
+        {vistaActiva === 'ESTADIAS' && (
+          <VistaControlEstadias
+            estadias={estadias}
+            pagos={pagos}
+            usuarioActual={usuarioActual}
+            estadiaPreseleccionada={estadiaPreseleccionada}
+            onConfirmarSalida={(estadiaActualizada, pagoRecargo) => {
+              setEstadias((prev) =>
+                prev.map((e) => (e.id === estadiaActualizada.id ? estadiaActualizada : e))
+              );
+              if (pagoRecargo) {
+                setPagos((prev) => [pagoRecargo, ...prev]);
+              }
+              // Regla de negocio: Una habitación ocupada pasa a limpieza después de la salida del huésped
+              setHabitaciones((prev) =>
+                prev.map((h) =>
+                  h.id === estadiaActualizada.habitacionId
+                    ? { ...h, estado: 'EN_LIMPIEZA' }
+                    : h
+                )
+              );
+              registrarActividad(
+                'Salida registrada',
+                estadiaActualizada.habitacionNumero,
+                `Huésped: ${estadiaActualizada.huesped.nombreCompleto} | Habitación pasa a EN LIMPIEZA`
+              );
+              mostrarNotificacion(
+                'EXITO',
+                `Salida confirmada para Habitación N.° ${estadiaActualizada.habitacionNumero}. La habitación pasó a estado EN LIMPIEZA.`
+              );
+            }}
+            onError={(msg) => mostrarNotificacion('ERROR', msg)}
+          />
+        )}
+
+        {vistaActiva === 'ADMINISTRACION' && (
+          <VistaAdministracion
+            usuarioActual={usuarioActual}
+            usuarios={usuarios}
+            habitaciones={habitaciones}
+            tarifas={tarifas}
+            mantenimientos={mantenimientos}
+            onRegistrarUsuario={(nuevoUsuario) => {
+              setUsuarios((prev) => [...prev, nuevoUsuario]);
+              registrarActividad(
+                'Registro de Usuario',
+                '--',
+                `Nuevo usuario: ${nuevoUsuario.nombre} (${nuevoUsuario.rol})`
+              );
+              mostrarNotificacion(
+                'EXITO',
+                `Usuario "${nuevoUsuario.username}" creado exitosamente con rol ${nuevoUsuario.rol}.`
+              );
+            }}
+            onActualizarUsuario={(usuarioEditado) => {
+              setUsuarios((prev) =>
+                prev.map((u) => (u.id === usuarioEditado.id ? usuarioEditado : u))
+              );
+              if (usuarioActual.id === usuarioEditado.id) {
+                setUsuarioActual(usuarioEditado);
+              }
+              registrarActividad(
+                'Actualización de Usuario',
+                '--',
+                `Usuario: ${usuarioEditado.username} (${usuarioEditado.activo ? 'Activo' : 'Inactivo'})`
+              );
+              mostrarNotificacion(
+                'EXITO',
+                `Datos del usuario "${usuarioEditado.username}" actualizados correctamente.`
+              );
+            }}
+            onGuardarTarifa={(nuevaTarifa) => {
+              setTarifas((prev) => {
+                // Desactivar tarifa anterior de la misma modalidad y tipo de baño si la nueva es vigente
+                const actualizadas = nuevaTarifa.vigente
+                  ? prev.map((t) =>
+                      t.modalidad === nuevaTarifa.modalidad &&
+                      t.tipoBano === nuevaTarifa.tipoBano
+                        ? { ...t, vigente: false }
+                        : t
+                    )
+                  : prev;
+                const existe = actualizadas.some((t) => t.id === nuevaTarifa.id);
+                if (existe) {
+                  return actualizadas.map((t) => (t.id === nuevaTarifa.id ? nuevaTarifa : t));
+                }
+                return [nuevaTarifa, ...actualizadas];
+              });
+              registrarActividad(
+                'Actualización de Tarifa',
+                '--',
+                `${nuevaTarifa.modalidad} - Baño ${nuevaTarifa.tipoBano}: Bs. ${nuevaTarifa.importe}`
+              );
+              mostrarNotificacion('EXITO', 'Tarifa registrada/actualizada correctamente.');
+            }}
+            onRegistrarInspeccion={(
+              habitacionId,
+              conDesperfectos,
+              observaciones,
+              descripcionDesperfecto
+            ) => {
+              const hab = habitaciones.find((h) => h.id === habitacionId);
+              if (!hab) return;
+
+              if (!conDesperfectos) {
+                // Regla: Sin desperfectos -> EN LIMPIEZA > DISPONIBLE
+                setHabitaciones((prev) =>
+                  prev.map((h) => (h.id === habitacionId ? { ...h, estado: 'DISPONIBLE' } : h))
+                );
+                registrarActividad(
+                  'Limpieza e inspección aprobada',
+                  hab.numero,
+                  observaciones || 'Sin desperfectos. Habilitada como DISPONIBLE.'
+                );
+                mostrarNotificacion(
+                  'EXITO',
+                  `Habitación N.° ${hab.numero} inspeccionada sin desperfectos. Ahora está DISPONIBLE.`
+                );
+              } else {
+                // Regla: Con desperfectos -> EN LIMPIEZA > EN MANTENIMIENTO
+                setHabitaciones((prev) =>
+                  prev.map((h) =>
+                    h.id === habitacionId ? { ...h, estado: 'EN_MANTENIMIENTO' } : h
+                  )
+                );
+                const nuevoMnt: Mantenimiento = {
+                  id: `MNT-${String(mantenimientos.length + 1).padStart(3, '0')}`,
+                  habitacionId: hab.id,
+                  habitacionNumero: hab.numero,
+                  descripcionDesperfecto:
+                    descripcionDesperfecto.trim() || 'Desperfecto detectado en inspección',
+                  observaciones: observaciones.trim(),
+                  fechaReporte: getHoyISO(),
+                  estado: 'PENDIENTE',
+                  comunicacionPropietaria: 'REGISTRADA',
+                  reportadoPor: usuarioActual.nombre,
+                };
+                setMantenimientos((prev) => [nuevoMnt, ...prev]);
+                registrarActividad(
+                  'Desperfecto detectado -> Mantenimiento',
+                  hab.numero,
+                  nuevoMnt.descripcionDesperfecto
+                );
+                mostrarNotificacion(
+                  'INFO',
+                  `Desperfecto registrado en Habitación N.° ${hab.numero}. Pasó a EN MANTENIMIENTO.`
+                );
+              }
+            }}
+            onActualizarMantenimiento={(mntActualizado, habilitarHabitacion) => {
+              setMantenimientos((prev) =>
+                prev.map((m) => (m.id === mntActualizado.id ? mntActualizado : m))
+              );
+              if (habilitarHabitacion && mntActualizado.estado === 'REPARADO') {
+                setHabitaciones((prev) =>
+                  prev.map((h) =>
+                    h.id === mntActualizado.habitacionId ? { ...h, estado: 'DISPONIBLE' } : h
+                  )
+                );
+                registrarActividad(
+                  'Mantenimiento reparado y habitación habilitada',
+                  mntActualizado.habitacionNumero,
+                  `Orden ${mntActualizado.id} finalizada -> DISPONIBLE`
+                );
+                mostrarNotificacion(
+                  'EXITO',
+                  `Habitación N.° ${mntActualizado.habitacionNumero} reparada y habilitada como DISPONIBLE.`
+                );
+              } else {
+                registrarActividad(
+                  'Actualización de mantenimiento',
+                  mntActualizado.habitacionNumero,
+                  `Estado: ${mntActualizado.estado}`
+                );
+                mostrarNotificacion(
+                  'EXITO',
+                  `Estado de mantenimiento (${mntActualizado.id}) actualizado.`
+                );
+              }
+            }}
+            onRegistrarMantenimientoDirecto={(nuevoMnt) => {
+              setMantenimientos((prev) => [nuevoMnt, ...prev]);
+              setHabitaciones((prev) =>
+                prev.map((h) =>
+                  h.id === nuevoMnt.habitacionId ? { ...h, estado: 'EN_MANTENIMIENTO' } : h
+                )
+              );
+              registrarActividad(
+                'Registro directo de mantenimiento',
+                nuevoMnt.habitacionNumero,
+                nuevoMnt.descripcionDesperfecto
+              );
+              mostrarNotificacion(
+                'INFO',
+                `Habitación N.° ${nuevoMnt.habitacionNumero} enviada a EN MANTENIMIENTO.`
+              );
+            }}
+            onError={(msg) => mostrarNotificacion('ERROR', msg)}
+          />
+        )}
+      </main>
+
+      <footer className="bg-white border-t border-slate-200 py-3 px-4 text-center text-xs text-slate-500">
+        Sistema Web de Gestión del Hostal • Hostal Rosario Paredes Choque (13 Habitaciones: 5 Baño Privado / 8 Baño Compartido)
+      </footer>
+    </div>
+  );
+}
+
+// ============================================================================
+// 6. PANTALLA DE AUTENTICACIÓN (SEGURIDAD Y ROLES)
+// ============================================================================
+
+function PantallaLogin({
+  usuarios,
+  onLogin,
+}: {
+  usuarios: Usuario[];
+  onLogin: (usuario: Usuario) => void;
+}) {
+  const [username, setUsername] = useState('recepcion');
+  const [password, setPassword] = useState('123');
+  const [error, setError] = useState('');
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const encontrado = usuarios.find(
+      (u) =>
+        u.username.trim().toLowerCase() === username.trim().toLowerCase() &&
+        u.password === password
+    );
+    if (!encontrado) {
+      setError('Credenciales incorrectas. Verifique usuario y contraseña.');
+      return;
+    }
+    if (!encontrado.activo) {
+      setError('Esta cuenta de usuario se encuentra inactiva. Contacte a la Propietaria.');
+      return;
+    }
+    setError('');
+    onLogin(encontrado);
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
+      <div className="max-w-md w-full bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-200">
+        <div className="bg-slate-800 px-6 py-6 text-center border-b border-slate-700">
+          <div className="w-14 h-14 bg-amber-500/20 border border-amber-400/40 rounded-2xl flex items-center justify-center mx-auto mb-3">
+            <Building2 className="w-8 h-8 text-amber-400" />
+          </div>
+          <h1 className="text-lg font-bold text-white uppercase tracking-wide">
+            Hostal Rosario Paredes Choque
+          </h1>
+          <p className="text-xs text-slate-300 mt-1">
+            Sistema Web de Gestión Operativa • Control de Acceso
+          </p>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {error && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
+              Usuario *
+            </label>
+            <input
+              type="text"
+              required
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+              placeholder="Ingrese su usuario"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
+              Contraseña *
+            </label>
+            <input
+              type="password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+              placeholder="••••••••"
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-xl text-sm flex items-center justify-center gap-2 transition cursor-pointer shadow-sm"
+          >
+            <LogIn className="w-4 h-4" />
+            Ingresar al Sistema
+          </button>
+
+          {/* Accesos rápidos de demostración */}
+          <div className="pt-3 border-t border-slate-100">
+            <p className="text-[11px] font-semibold text-slate-500 uppercase mb-2 text-center">
+              Credenciales de Demostración (Roles UML)
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setUsername('recepcion');
+                  setPassword('123');
+                  setError('');
+                }}
+                className="p-2.5 rounded-xl border border-slate-200 hover:border-sky-400 hover:bg-sky-50/50 text-left transition cursor-pointer"
+              >
+                <p className="text-xs font-bold text-slate-800">Recepcionista</p>
+                <p className="text-[11px] text-slate-500">Usuario: recepcion | 123</p>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUsername('propietaria');
+                  setPassword('123');
+                  setError('');
+                }}
+                className="p-2.5 rounded-xl border border-slate-200 hover:border-amber-400 hover:bg-amber-50/50 text-left transition cursor-pointer"
+              >
+                <p className="text-xs font-bold text-slate-800">Propietaria</p>
+                <p className="text-[11px] text-slate-500">Usuario: propietaria | 123</p>
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 7. VISTA 1: PANEL PRINCIPAL (MOCKUP 1)
+// ============================================================================
+
+function VistaPanelPrincipal({
+  habitaciones,
+  estadias,
+  pagos,
+  actividades,
+  usuarioActual,
+  onNavegar,
+  onRestaurarDemo,
+}: {
+  habitaciones: Habitacion[];
+  estadias: Estadia[];
+  pagos: Pago[];
+  actividades: RegistroActividad[];
+  usuarioActual: Usuario;
+  onNavegar: (vista: VistaActiva, paramId?: string) => void;
+  onRestaurarDemo: () => void;
+}) {
+  const [filtroEstado, setFiltroEstado] = useState<string>('TODOS');
+  const [modalDetalleHab, setModalDetalleHab] = useState<Habitacion | null>(null);
+
+  const resumen = useMemo(() => {
+    return {
+      total: habitaciones.length,
+      disponibles: habitaciones.filter((h) => h.estado === 'DISPONIBLE').length,
+      ocupadas: habitaciones.filter((h) => h.estado === 'OCUPADA').length,
+      limpieza: habitaciones.filter((h) => h.estado === 'EN_LIMPIEZA').length,
+      mantenimiento: habitaciones.filter((h) => h.estado === 'EN_MANTENIMIENTO').length,
+    };
+  }, [habitaciones]);
+
+  const habitacionesFiltradas = useMemo(() => {
+    if (filtroEstado === 'TODOS') return habitaciones;
+    return habitaciones.filter((h) => h.estado === filtroEstado);
+  }, [habitaciones, filtroEstado]);
+
+  // Cálculo financiero operativo (solo visible con detalle completo para Propietaria, RF-10)
+  const ingresosHoy = useMemo(() => {
+    const hoy = getHoyISO();
+    const [y, m, d] = hoy.split('-');
+    const prefijoHoy = `${d}/${m}/${y}`;
+    return pagos
+      .filter((p) => p.estado === 'CONFIRMADO' && p.fechaHora.startsWith(prefijoHoy))
+      .reduce((acc, p) => acc + p.importe, 0);
+  }, [pagos]);
+
+  const badgeEstado = (estado: EstadoHabitacion) => {
+    switch (estado) {
+      case 'DISPONIBLE':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+            <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+            Disponible
+          </span>
+        );
+      case 'OCUPADA':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-200">
+            <span className="w-2 h-2 rounded-full bg-rose-500"></span>
+            Ocupada
+          </span>
+        );
+      case 'EN_LIMPIEZA':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
+            <span className="w-2 h-2 rounded-full bg-amber-500"></span>
+            En limpieza
+          </span>
+        );
+      case 'EN_MANTENIMIENTO':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-slate-200 text-slate-800 border border-slate-300">
+            <span className="w-2 h-2 rounded-full bg-slate-600"></span>
+            En mantenimiento
+          </span>
+        );
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Breadcrumb */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+        <span className="font-semibold tracking-wider uppercase text-slate-600">
+          INICIO &gt; PANEL PRINCIPAL
+        </span>
+        <button
+          onClick={onRestaurarDemo}
+          className="inline-flex items-center gap-1.5 text-slate-500 hover:text-slate-800 underline cursor-pointer"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          Restaurar datos iniciales de prueba
+        </button>
+      </div>
+
+      {/* RESUMEN OPERATIVO (SEGÚN MOCKUP 1) */}
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-700">
+            Resumen Operativo del Hostal
+          </h2>
+          {usuarioActual.rol === 'PROPIETARIA' && (
+            <span className="text-xs font-semibold px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+              Recaudación confirmada hoy (Propietaria): <strong>Bs. {ingresosHoy.toFixed(2)}</strong>
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          <button
+            onClick={() => setFiltroEstado('TODOS')}
+            className={`p-4 rounded-xl border text-left transition cursor-pointer ${
+              filtroEstado === 'TODOS'
+                ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
+            }`}
+          >
+            <p className="text-xs uppercase font-semibold opacity-75">Habitaciones Registradas</p>
+            <p className="text-2xl font-extrabold mt-1">{resumen.total}</p>
+            <p className="text-[11px] opacity-75 mt-1">5 Privadas • 8 Compartidas</p>
+          </button>
+
+          <button
+            onClick={() => setFiltroEstado('DISPONIBLE')}
+            className={`p-4 rounded-xl border text-left transition cursor-pointer ${
+              filtroEstado === 'DISPONIBLE'
+                ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                : 'bg-emerald-50/70 hover:bg-emerald-100/70 border-emerald-200 text-emerald-950'
+            }`}
+          >
+            <p className="text-xs uppercase font-semibold opacity-80">Disponibles</p>
+            <p className="text-2xl font-extrabold mt-1">{resumen.disponibles}</p>
+            <p className="text-[11px] opacity-80 mt-1">Listas para asignar</p>
+          </button>
+
+          <button
+            onClick={() => setFiltroEstado('OCUPADA')}
+            className={`p-4 rounded-xl border text-left transition cursor-pointer ${
+              filtroEstado === 'OCUPADA'
+                ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                : 'bg-rose-50/70 hover:bg-rose-100/70 border-rose-200 text-rose-950'
+            }`}
+          >
+            <p className="text-xs uppercase font-semibold opacity-80">Ocupadas</p>
+            <p className="text-2xl font-extrabold mt-1">{resumen.ocupadas}</p>
+            <p className="text-[11px] opacity-80 mt-1">Con huésped activo</p>
+          </button>
+
+          <button
+            onClick={() => setFiltroEstado('EN_LIMPIEZA')}
+            className={`p-4 rounded-xl border text-left transition cursor-pointer ${
+              filtroEstado === 'EN_LIMPIEZA'
+                ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-sm'
+                : 'bg-amber-50/70 hover:bg-amber-100/70 border-amber-200 text-amber-950'
+            }`}
+          >
+            <p className="text-xs uppercase font-semibold opacity-80">En Limpieza</p>
+            <p className="text-2xl font-extrabold mt-1">{resumen.limpieza}</p>
+            <p className="text-[11px] opacity-80 mt-1">Pendiente inspección</p>
+          </button>
+
+          <button
+            onClick={() => setFiltroEstado('EN_MANTENIMIENTO')}
+            className={`p-4 rounded-xl border text-left transition cursor-pointer col-span-2 sm:col-span-1 ${
+              filtroEstado === 'EN_MANTENIMIENTO'
+                ? 'bg-slate-700 text-white border-slate-700 shadow-sm'
+                : 'bg-slate-100 hover:bg-slate-200/70 border-slate-300 text-slate-900'
+            }`}
+          >
+            <p className="text-xs uppercase font-semibold opacity-80">En Mantenimiento</p>
+            <p className="text-2xl font-extrabold mt-1">{resumen.mantenimiento}</p>
+            <p className="text-[11px] opacity-80 mt-1">En reparación</p>
+          </button>
+        </div>
+      </section>
+
+      {/* ACCESOS DIRECTOS (SEGÚN MOCKUP 1) */}
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+        <h2 className="text-sm font-bold uppercase tracking-wider text-slate-700 mb-3">
+          Accesos Directos Operativos
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <button
+            onClick={() => onNavegar('REGISTRO')}
+            className="flex items-center justify-center gap-2 p-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm transition cursor-pointer shadow-sm"
+          >
+            <UserPlus className="w-4 h-4 text-amber-400" />
+            Registrar hospedaje
+          </button>
+          <button
+            onClick={() => onNavegar('ESTADIAS')}
+            className="flex items-center justify-center gap-2 p-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 font-semibold text-sm transition cursor-pointer"
+          >
+            <ClipboardCheck className="w-4 h-4 text-sky-600" />
+            Consultar estadías
+          </button>
+          <button
+            onClick={() => onNavegar('ADMINISTRACION')}
+            className="flex items-center justify-center gap-2 p-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 font-semibold text-sm transition cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4 text-amber-600" />
+            Gestionar limpieza
+          </button>
+          <button
+            onClick={() => onNavegar('ADMINISTRACION')}
+            className="flex items-center justify-center gap-2 p-3.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 font-semibold text-sm transition cursor-pointer"
+          >
+            <ShieldCheck className="w-4 h-4 text-emerald-600" />
+            {usuarioActual.rol === 'PROPIETARIA'
+              ? 'Administrar tarifas y usuarios'
+              : 'Consultar tarifas vigentes'}
+          </button>
+        </div>
+      </section>
+
+      {/* GRID PRINCIPAL: ESTADO DE HABITACIONES + ACTIVIDAD RECIENTE */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* TABLA DE ESTADO DE LAS 13 HABITACIONES */}
+        <section className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold uppercase tracking-wider text-slate-800">
+                Estado de Habitaciones ({habitacionesFiltradas.length})
+              </h2>
+              <p className="text-xs text-slate-500">
+                Control individual de las 13 habitaciones del hostal
+              </p>
+            </div>
+            {filtroEstado !== 'TODOS' && (
+              <button
+                onClick={() => setFiltroEstado('TODOS')}
+                className="text-xs font-semibold text-amber-700 hover:underline cursor-pointer"
+              >
+                Mostrar todas (13)
+              </button>
+            )}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50 text-slate-600 text-xs uppercase border-b border-slate-200">
+                  <th className="py-3 px-4 font-bold">N.° Hab.</th>
+                  <th className="py-3 px-4 font-bold">Tipo de Baño</th>
+                  <th className="py-3 px-4 font-bold">Estado</th>
+                  <th className="py-3 px-4 font-bold text-right">Acción</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {habitacionesFiltradas.map((hab) => {
+                  const estadiaActiva = estadias.find(
+                    (e) => e.habitacionId === hab.id && e.estado === 'ACTIVA'
+                  );
+                  return (
+                    <tr key={hab.id} className="hover:bg-slate-50/80 transition">
+                      <td className="py-3 px-4 font-bold text-slate-900">
+                        Hab. {hab.numero}
+                      </td>
+                      <td className="py-3 px-4 text-slate-700">
+                        {hab.tipoBano === 'PRIVADO' ? (
+                          <span className="font-medium text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded-md text-xs border border-indigo-100">
+                            Baño Privado
+                          </span>
+                        ) : (
+                          <span className="font-medium text-slate-700 bg-slate-100 px-2.5 py-0.5 rounded-md text-xs border border-slate-200">
+                            Baño Compartido
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">{badgeEstado(hab.estado)}</td>
+                      <td className="py-3 px-4 text-right space-x-2">
+                        {hab.estado === 'DISPONIBLE' && (
+                          <button
+                            onClick={() => onNavegar('REGISTRO', hab.id)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition cursor-pointer"
+                          >
+                            Asignar
+                          </button>
+                        )}
+                        {hab.estado === 'OCUPADA' && estadiaActiva && (
+                          <button
+                            onClick={() => onNavegar('ESTADIAS', estadiaActiva.id)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition cursor-pointer"
+                          >
+                            Salida
+                          </button>
+                        )}
+                        {(hab.estado === 'EN_LIMPIEZA' ||
+                          hab.estado === 'EN_MANTENIMIENTO') && (
+                          <button
+                            onClick={() => onNavegar('ADMINISTRACION')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-semibold transition cursor-pointer"
+                          >
+                            Gestionar
+                          </button>
+                        )}
+                        <button
+                          onClick={() => setModalDetalleHab(hab)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition cursor-pointer"
+                          title="Consultar ficha de habitación"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          Consultar
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* ACTIVIDAD RECIENTE (SEGÚN MOCKUP 1) */}
+        <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex flex-col">
+          <div className="flex items-center gap-2 mb-4 pb-3 border-b border-slate-100">
+            <History className="w-4 h-4 text-slate-600" />
+            <h2 className="text-sm font-bold uppercase tracking-wider text-slate-800">
+              Actividad Reciente
+            </h2>
+          </div>
+
+          <div className="space-y-3 overflow-y-auto max-h-[540px] pr-1">
+            {actividades.map((act) => (
+              <div
+                key={act.id}
+                className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-1"
+              >
+                <div className="flex items-center justify-between text-slate-500 font-mono text-[11px]">
+                  <span>{act.fechaHora}</span>
+                  <span className="font-bold text-slate-700 bg-white px-2 py-0.5 rounded border border-slate-200">
+                    Hab. {act.habitacionNumero}
+                  </span>
+                </div>
+                <p className="font-bold text-slate-800">{act.operacion}</p>
+                {act.detalle && <p className="text-slate-600">{act.detalle}</p>}
+                <p className="text-[11px] text-slate-400">Responsable: {act.responsable}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      {/* MODAL DE CONSULTA DE HABITACIÓN */}
+      {modalDetalleHab && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-base font-bold text-slate-900">
+                Ficha de Habitación N.° {modalDetalleHab.numero}
+              </h3>
+              <button
+                onClick={() => setModalDetalleHab(null)}
+                className="p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="space-y-2 text-sm">
+              <p>
+                <span className="text-slate-500">Identificador UML:</span>{' '}
+                <strong className="font-mono">{modalDetalleHab.id}</strong>
+              </p>
+              <p>
+                <span className="text-slate-500">Tipo de Baño:</span>{' '}
+                <strong>
+                  {modalDetalleHab.tipoBano === 'PRIVADO' ? 'Baño Privado' : 'Baño Compartido'}
+                </strong>
+              </p>
+              <p className="flex items-center gap-2">
+                <span className="text-slate-500">Estado Operativo:</span>
+                {badgeEstado(modalDetalleHab.estado)}
+              </p>
+              {modalDetalleHab.estado === 'OCUPADA' && (
+                <div className="mt-3 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs space-y-1">
+                  <p className="font-bold text-rose-900">Estadía Activa Actual:</p>
+                  {(() => {
+                    const est = estadias.find(
+                      (e) => e.habitacionId === modalDetalleHab.id && e.estado === 'ACTIVA'
+                    );
+                    if (!est) return <p>Sin detalle disponible.</p>;
+                    return (
+                      <>
+                        <p>
+                          <strong>Huésped:</strong> {est.huesped.nombreCompleto} (C.I.{' '}
+                          {est.huesped.ci})
+                        </p>
+                        <p>
+                          <strong>Modalidad:</strong> {est.modalidad} | <strong>Ingreso:</strong>{' '}
+                          {formatearFechaHoraDisplay(est.fechaIngreso, est.horaIngreso)}
+                        </p>
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end pt-2">
+              <button
+                onClick={() => setModalDetalleHab(null)}
+                className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-semibold cursor-pointer"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 8. VISTA 2: REGISTRO DE HOSPEDAJE (MOCKUP 2)
+// ============================================================================
+
+function VistaRegistroHospedaje({
+  habitaciones,
+  tarifas,
+  usuarioActual,
+  habitacionPreseleccionada,
+  onRegistrarHospedaje,
+  onError,
+  onCancelar,
+}: {
+  habitaciones: Habitacion[];
+  tarifas: Tarifa[];
+  usuarioActual: Usuario;
+  habitacionPreseleccionada: string;
+  onRegistrarHospedaje: (estadia: Estadia, pago: Pago) => void;
+  onError: (msg: string) => void;
+  onCancelar: () => void;
+}) {
+  const habInicial = habitaciones.find((h) => h.id === habitacionPreseleccionada);
+
+  // 1. Datos de la estadía
+  const [modalidad, setModalidad] = useState<ModalidadHospedaje>('MOMENTANEO');
+  const [tipoBano, setTipoBano] = useState<TipoBano>(habInicial?.tipoBano || 'COMPARTIDO');
+  const [fechaIngreso, setFechaIngreso] = useState<string>(getHoyISO());
+  const [horaIngreso, setHoraIngreso] = useState<string>(getHoraActual());
+
+  // 2. Disponibilidad y asignación
+  const [habitacionSeleccionadaId, setHabitacionSeleccionadaId] = useState<string>(
+    habInicial && habInicial.estado === 'DISPONIBLE' ? habInicial.id : ''
+  );
+  const [disponibilidadVerificada, setDisponibilidadVerificada] = useState<boolean>(
+    Boolean(habInicial && habInicial.estado === 'DISPONIBLE')
+  );
+
+  // 3. Datos del huésped
+  const [nombreCompleto, setNombreCompleto] = useState('');
+  const [ci, setCi] = useState('');
+  const [fechaNacimiento, setFechaNacimiento] = useState('1995-01-01');
+  const [tieneAcompanante, setTieneAcompanante] = useState(false);
+  const [acompananteNombre, setAcompananteNombre] = useState('');
+  const [acompananteCi, setAcompananteCi] = useState('');
+
+  // 4. Registro del pago
+  const [medioPago, setMedioPago] = useState<MedioPago>('EFECTIVO');
+  const [qrConfirmadoManualmente, setQrConfirmadoManualmente] = useState<boolean>(false);
+
+  // Habitaciones disponibles filtradas por tipo de baño (RF-03)
+  const habitacionesDisponibles = useMemo(() => {
+    return habitaciones.filter((h) => h.estado === 'DISPONIBLE' && h.tipoBano === tipoBano);
+  }, [habitaciones, tipoBano]);
+
+  // Tarifa vigente según modalidad y tipo de baño (RF-05)
+  const tarifaVigente = useMemo(() => {
+    return tarifas.find(
+      (t) => t.vigente && t.modalidad === modalidad && t.tipoBano === tipoBano
+    );
+  }, [tarifas, modalidad, tipoBano]);
+
+  // Cálculo de importe
+  const { importe: importeCalculado, personas } = useMemo(() => {
+    return calcularImporteHospedaje(tarifaVigente, tieneAcompanante);
+  }, [tarifaVigente, tieneAcompanante]);
+
+  const edadHuesped = useMemo(() => calcularEdad(fechaNacimiento), [fechaNacimiento]);
+
+  const handleCambioTipoBano = (nuevoTipo: TipoBano) => {
+    setTipoBano(nuevoTipo);
+    setHabitacionSeleccionadaId('');
+    setDisponibilidadVerificada(false);
+  };
+
+  const handleConsultarDisponibilidad = () => {
+    if (habitacionesDisponibles.length === 0) {
+      onError(
+        `No existen habitaciones disponibles con baño ${tipoBano.toLowerCase()} en este momento.`
+      );
+      setDisponibilidadVerificada(false);
+      return;
+    }
+    if (!habitacionSeleccionadaId) {
+      setHabitacionSeleccionadaId(habitacionesDisponibles[0].id);
+    }
+    setDisponibilidadVerificada(true);
+  };
+
+  const handleConfirmarRegistro = (e: React.FormEvent) => {
+    e.preventDefault();
+
+    // Validación 1: Tarifa vigente
+    if (!tarifaVigente) {
+      onError('No existe una tarifa vigente configurada para esta modalidad y tipo de baño.');
+      return;
+    }
+
+    // Validación 2: Disponibilidad previa (RF-03)
+    const habObj = habitaciones.find((h) => h.id === habitacionSeleccionadaId);
+    if (!habObj || habObj.estado !== 'DISPONIBLE') {
+      onError('Debe seleccionar y verificar una habitación en estado DISPONIBLE.');
+      return;
+    }
+
+    // Validación 3: Identidad y mayoría de edad (RF-02)
+    if (!nombreCompleto.trim() || !ci.trim()) {
+      onError('Debe ingresar el nombre completo y C.I. del huésped titular.');
+      return;
+    }
+    if (edadHuesped < 18) {
+      onError(
+        `El huésped titular debe ser mayor de edad (18 años o más). Edad calculada: ${edadHuesped} años.`
+      );
+      return;
+    }
+    if (tieneAcompanante && (!acompananteNombre.trim() || !acompananteCi.trim())) {
+      onError('Si registra acompañante, debe completar su nombre completo y C.I.');
+      return;
+    }
+
+    // Validación 4: Pago anticipado confirmado (RF-07)
+    if (medioPago === 'QR' && !qrConfirmadoManualmente) {
+      onError(
+        'Para pagos mediante QR, la recepcionista debe verificar y confirmar manualmente la transferencia antes de registrar el hospedaje.'
+      );
+      return;
+    }
+
+    const estadiaId = `EST-${String(Math.floor(100 + Math.random() * 900))}`;
+    const pagoId = `PAG-${String(Math.floor(100 + Math.random() * 900))}`;
+
+    const nuevoPago: Pago = {
+      id: pagoId,
+      estadiaId,
+      concepto: 'INICIAL',
+      importe: importeCalculado,
+      medioPago,
+      estado: 'CONFIRMADO',
+      fechaHora: formatearFechaHoraDisplay(fechaIngreso, horaIngreso),
+      verificadoPor: usuarioActual.nombre,
+    };
+
+    const nuevaEstadia: Estadia = {
+      id: estadiaId,
+      habitacionId: habObj.id,
+      habitacionNumero: habObj.numero,
+      tipoBano: habObj.tipoBano,
+      huesped: {
+        id: `HUE-${Date.now()}`,
+        nombreCompleto: nombreCompleto.trim(),
+        ci: ci.trim().toUpperCase(),
+        fechaNacimiento,
+        edad: edadHuesped,
+        tieneAcompanante,
+        acompananteNombre: tieneAcompanante ? acompananteNombre.trim() : undefined,
+        acompananteCi: tieneAcompanante ? acompananteCi.trim().toUpperCase() : undefined,
+      },
+      modalidad,
+      fechaIngreso,
+      horaIngreso,
+      tarifaAplicada: tarifaVigente.importe,
+      cantidadPersonas: personas,
+      importeInicial: importeCalculado,
+      pagoInicialId: pagoId,
+      recargoCalculado: 0,
+      importeTotal: importeCalculado,
+      estado: 'ACTIVA',
+      responsableIngreso: usuarioActual.nombre,
+    };
+
+    onRegistrarHospedaje(nuevaEstadia, nuevoPago);
+  };
+
+  return (
+    <div className="max-w-4xl mx-auto space-y-5">
+      <div className="text-xs font-semibold tracking-wider uppercase text-slate-600">
+        INICIO &gt; HOSPEDAJES &gt; REGISTRAR NUEVO HOSPEDAJE
+      </div>
+
+      <form
+        onSubmit={handleConfirmarRegistro}
+        className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden divide-y divide-slate-200"
+      >
+        {/* SECCIÓN 1: DATOS DE LA ESTADÍA */}
+        <div className="p-5 sm:p-6 space-y-4">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-900 flex items-center gap-2">
+            <span className="w-6 h-6 rounded-full bg-slate-900 text-white text-xs flex items-center justify-center">
+              1
+            </span>
+            Datos de la Estadía
+          </h2>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Modalidad *
+              </label>
+              <select
+                value={modalidad}
+                onChange={(e) => setModalidad(e.target.value as ModalidadHospedaje)}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-500"
+              >
+                <option value="MOMENTANEO">Momentáneo (2 horas iniciales)</option>
+                <option value="PERNOCTE">Pernocte (Estadia nocturna)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Tipo de Habitación *
+              </label>
+              <select
+                value={tipoBano}
+                onChange={(e) => handleCambioTipoBano(e.target.value as TipoBano)}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-500"
+              >
+                <option value="COMPARTIDO">Baño Compartido</option>
+                <option value="PRIVADO">Baño Privado</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Fecha de Ingreso *
+              </label>
+              <input
+                type="date"
+                required
+                value={fechaIngreso}
+                onChange={(e) => setFechaIngreso(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Hora de Ingreso *
+              </label>
+              <input
+                type="time"
+                required
+                value={horaIngreso}
+                onChange={(e) => setHoraIngreso(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+
+            <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+              <span className="block text-[11px] font-semibold uppercase text-slate-500">
+                Tarifa Vigente
+              </span>
+              <span className="text-base font-bold text-slate-900">
+                {tarifaVigente
+                  ? `Bs. ${tarifaVigente.importe.toFixed(2)} (${
+                      tarifaVigente.unidadCobro === 'POR_HABITACION'
+                        ? 'Por habitación'
+                        : 'Por persona'
+                    })`
+                  : 'No definida'}
+              </span>
+            </div>
+
+            <div className="bg-amber-50 p-3 rounded-xl border border-amber-200">
+              <span className="block text-[11px] font-semibold uppercase text-amber-800">
+                Importe Calculado
+              </span>
+              <span className="text-lg font-extrabold text-amber-950">
+                Bs. {importeCalculado.toFixed(2)}
+              </span>
+              <span className="block text-[11px] text-amber-800">
+                {modalidad === 'MOMENTANEO'
+                  ? 'Tarifa fija por 2h iniciales'
+                  : `Cobro por ${personas} persona(s)`}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* SECCIÓN 2: DISPONIBILIDAD Y ASIGNACIÓN */}
+        <div className="p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold uppercase tracking-wider text-slate-900 flex items-center gap-2">
+              <span className="w-6 h-6 rounded-full bg-slate-900 text-white text-xs flex items-center justify-center">
+                2
+              </span>
+              Disponibilidad y Asignación
+            </h2>
+
+            <button
+              type="button"
+              onClick={handleConsultarDisponibilidad}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold transition cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5" />
+              Consultar disponibilidad ({habitacionesDisponibles.length} libres)
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Habitación Disponible ({tipoBano === 'PRIVADO' ? 'Baño Privado' : 'Baño Compartido'}) *
+              </label>
+              <select
+                required
+                value={habitacionSeleccionadaId}
+                onChange={(e) => {
+                  setHabitacionSeleccionadaId(e.target.value);
+                  setDisponibilidadVerificada(Boolean(e.target.value));
+                }}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-500"
+              >
+                <option value="">-- Seleccionar habitación disponible --</option>
+                {habitacionesDisponibles.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    Habitación N.° {h.numero} ({h.tipoBano})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-600">Estado de verificación:</span>
+              {disponibilidadVerificada && habitacionSeleccionadaId ? (
+                <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+                  DISPONIBLE (Verificada)
+                </span>
+              ) : (
+                <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-slate-200 text-slate-700">
+                  PENDIENTE DE SELECCIÓN
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* SECCIÓN 3: DATOS DEL HUÉSPED (RF-02) */}
+        <div className="p-5 sm:p-6 space-y-4">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-900 flex items-center gap-2">
+            <span className="w-6 h-6 rounded-full bg-slate-900 text-white text-xs flex items-center justify-center">
+              3
+            </span>
+            Datos del Huésped
+          </h2>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Nombre Completo del Huésped Titular *
+              </label>
+              <input
+                type="text"
+                required
+                value={nombreCompleto}
+                onChange={(e) => setNombreCompleto(e.target.value)}
+                placeholder="Ej. Juan Pérez Mamani"
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Cédula de Identidad (C.I.) *
+              </label>
+              <input
+                type="text"
+                required
+                value={ci}
+                onChange={(e) => setCi(e.target.value)}
+                placeholder="Ej. 8349201 LP"
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm uppercase"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Fecha de Nacimiento *
+              </label>
+              <input
+                type="date"
+                required
+                value={fechaNacimiento}
+                onChange={(e) => setFechaNacimiento(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+
+            <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-600">Edad verificada:</span>
+              <span
+                className={`text-sm font-bold ${
+                  edadHuesped >= 18 ? 'text-emerald-700' : 'text-rose-600'
+                }`}
+              >
+                {edadHuesped} años {edadHuesped >= 18 ? '(Mayor de edad)' : '(Menor de edad)'}
+              </span>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                ¿Tiene acompañante?
+              </label>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTieneAcompanante(false)}
+                  className={`flex-1 py-2.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    !tieneAcompanante
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  }`}
+                >
+                  No (Solo titular)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTieneAcompanante(true)}
+                  className={`flex-1 py-2.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    tieneAcompanante
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  }`}
+                >
+                  Sí (Con acompañante)
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {tieneAcompanante && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Nombre Completo del Acompañante *
+                </label>
+                <input
+                  type="text"
+                  required={tieneAcompanante}
+                  value={acompananteNombre}
+                  onChange={(e) => setAcompananteNombre(e.target.value)}
+                  placeholder="Nombre completo del acompañante"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  C.I. del Acompañante *
+                </label>
+                <input
+                  type="text"
+                  required={tieneAcompanante}
+                  value={acompananteCi}
+                  onChange={(e) => setAcompananteCi(e.target.value)}
+                  placeholder="C.I. acompañante"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white uppercase"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* SECCIÓN 4: REGISTRO DEL PAGO (RF-07) */}
+        <div className="p-5 sm:p-6 space-y-4">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-900 flex items-center gap-2">
+            <span className="w-6 h-6 rounded-full bg-slate-900 text-white text-xs flex items-center justify-center">
+              4
+            </span>
+            Registro del Pago Anticipado
+          </h2>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Modalidad de Pago *
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMedioPago('EFECTIVO');
+                    setQrConfirmadoManualmente(false);
+                  }}
+                  className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                    medioPago === 'EFECTIVO'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  <Banknote className="w-4 h-4" />
+                  Efectivo
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setMedioPago('QR')}
+                  className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                    medioPago === 'QR'
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  <QrCode className="w-4 h-4" />
+                  Transferencia QR
+                </button>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-600">Importe a Cobrar:</span>
+              <span className="text-xl font-extrabold text-slate-900">
+                Bs. {importeCalculado.toFixed(2)}
+              </span>
+            </div>
+          </div>
+
+          {medioPago === 'QR' && (
+            <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-indigo-950 space-y-1">
+                <p className="font-bold flex items-center gap-1.5">
+                  <QrCode className="w-4 h-4 text-indigo-600" />
+                  Verificación Manual de Pago QR (Regla de Negocio)
+                </p>
+                <p className="text-indigo-800">
+                  Verifique el comprobante de transferencia QR antes de confirmar el registro.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrConfirmadoManualmente((prev) => !prev)}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer shrink-0 ${
+                  qrConfirmadoManualmente
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                }`}
+              >
+                {qrConfirmadoManualmente
+                  ? '✓ Pago QR Confirmado'
+                  : 'Confirmar recepción de QR (Pendiente)'}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* BOTONES DE ACCIÓN Y NOTA DE VALIDACIONES */}
+        <div className="p-5 sm:p-6 bg-slate-50 space-y-4">
+          <div className="flex flex-col sm:flex-row items-center justify-end gap-3">
+            <button
+              type="button"
+              onClick={onCancelar}
+              className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-sm font-semibold transition cursor-pointer"
+            >
+              ✕ Cancelar
+            </button>
+            <button
+              type="submit"
+              className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-sm transition cursor-pointer"
+            >
+              ✓ Confirmar registro y asignar habitación
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-500 text-center sm:text-left">
+            <strong>VALIDACIONES ACTIVAS:</strong> disponibilidad previa de habitación; identidad y
+            mayoría de edad (18+); tarifa vigente aplicada; pago anticipado confirmado.
+          </p>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+// ============================================================================
+// 9. VISTA 3: CONTROL DE ESTADÍAS Y REGISTRO DE SALIDA (MOCKUP 3)
+// ============================================================================
+
+function VistaControlEstadias({
+  estadias,
+  pagos,
+  usuarioActual,
+  estadiaPreseleccionada,
+  onConfirmarSalida,
+  onError,
+}: {
+  estadias: Estadia[];
+  pagos: Pago[];
+  usuarioActual: Usuario;
+  estadiaPreseleccionada: string;
+  onConfirmarSalida: (estadiaActualizada: Estadia, pagoRecargo?: Pago) => void;
+  onError: (msg: string) => void;
+}) {
+  const [busqueda, setBusqueda] = useState('');
+  const [tabHistorial, setTabHistorial] = useState<'ACTIVAS' | 'FINALIZADAS'>('ACTIVAS');
+  const [estadiaSeleccionadaId, setEstadiaSeleccionadaId] = useState<string>(
+    estadiaPreseleccionada
+  );
+
+  // Datos de salida
+  const [fechaSalida, setFechaSalida] = useState<string>(getHoyISO());
+  const [horaSalida, setHoraSalida] = useState<string>(getHoraActual());
+  const [recargoCalculadoManual, setRecargoCalculadoManual] = useState<boolean>(false);
+  const [medioPagoAdicional, setMedioPagoAdicional] = useState<MedioPago>('EFECTIVO');
+  const [pagoAdicionalConfirmado, setPagoAdicionalConfirmado] = useState<boolean>(false);
+
+  const estadiasFiltradas = useMemo(() => {
+    return estadias.filter((e) => {
+      const coincideEstado = e.estado === (tabHistorial === 'ACTIVAS' ? 'ACTIVA' : 'FINALIZADA');
+      if (!coincideEstado) return false;
+      if (!busqueda.trim()) return true;
+      const q = busqueda.toLowerCase();
+      return (
+        e.habitacionNumero.toLowerCase().includes(q) ||
+        e.huesped.nombreCompleto.toLowerCase().includes(q) ||
+        e.huesped.ci.toLowerCase().includes(q) ||
+        e.id.toLowerCase().includes(q)
+      );
+    });
+  }, [estadias, tabHistorial, busqueda]);
+
+  const estadiaSeleccionada = useMemo(() => {
+    return estadias.find((e) => e.id === estadiaSeleccionadaId && e.estado === 'ACTIVA');
+  }, [estadias, estadiaSeleccionadaId]);
+
+  // Cálculo automático en tiempo real del recargo (RF-06)
+  const calculoSalida = useMemo(() => {
+    if (!estadiaSeleccionada) return null;
+    return calcularRecargoSalida(estadiaSeleccionada, fechaSalida, horaSalida);
+  }, [estadiaSeleccionada, fechaSalida, horaSalida]);
+
+  const handleSeleccionarEstadia = (est: Estadia) => {
+    setEstadiaSeleccionadaId(est.id);
+    setFechaSalida(getHoyISO());
+    setHoraSalida(getHoraActual());
+    setRecargoCalculadoManual(true);
+    setPagoAdicionalConfirmado(false);
+  };
+
+  const handleConfirmarSalidaSubmit = () => {
+    if (!estadiaSeleccionada || !calculoSalida) {
+      onError('Seleccione una estadía activa para registrar la salida.');
+      return;
+    }
+
+    if (calculoSalida.recargo > 0 && !pagoAdicionalConfirmado) {
+      onError(
+        `Existe un recargo pendiente de Bs. ${calculoSalida.recargo.toFixed(
+          2
+        )}. Debe registrar y confirmar el pago adicional antes de confirmar la salida.`
+      );
+      return;
+    }
+
+    let pagoRecargoObj: Pago | undefined = undefined;
+    if (calculoSalida.recargo > 0) {
+      pagoRecargoObj = {
+        id: `PAG-${String(Math.floor(100 + Math.random() * 900))}`,
+        estadiaId: estadiaSeleccionada.id,
+        concepto: 'RECARGO_SALIDA',
+        importe: calculoSalida.recargo,
+        medioPago: medioPagoAdicional,
+        estado: 'CONFIRMADO',
+        fechaHora: formatearFechaHoraDisplay(fechaSalida, horaSalida),
+        verificadoPor: usuarioActual.nombre,
+      };
+    }
+
+    const estadiaFinalizada: Estadia = {
+      ...estadiaSeleccionada,
+      fechaSalida,
+      horaSalida,
+      recargoCalculado: calculoSalida.recargo,
+      detalleRecargo: calculoSalida.detalle,
+      pagoRecargoId: pagoRecargoObj?.id,
+      importeTotal: estadiaSeleccionada.importeInicial + calculoSalida.recargo,
+      estado: 'FINALIZADA',
+      responsableSalida: usuarioActual.nombre,
+    };
+
+    onConfirmarSalida(estadiaFinalizada, pagoRecargoObj);
+    setEstadiaSeleccionadaId('');
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="text-xs font-semibold tracking-wider uppercase text-slate-600">
+        INICIO &gt; ESTADÍAS &gt; CONTROL DE ESTADÍAS Y REGISTRO DE SALIDA
+      </div>
+
+      {/* CONSULTA DE ESTADÍAS ACTIVAS E HISTORIAL (RF-08) */}
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setTabHistorial('ACTIVAS')}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                tabHistorial === 'ACTIVAS'
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              Estadías Activas ({estadias.filter((e) => e.estado === 'ACTIVA').length})
+            </button>
+            <button
+              onClick={() => setTabHistorial('FINALIZADAS')}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                tabHistorial === 'FINALIZADAS'
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              Historial Finalizadas ({estadias.filter((e) => e.estado === 'FINALIZADA').length})
+            </button>
+          </div>
+
+          <div className="relative w-full sm:w-80">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={busqueda}
+              onChange={(e) => setBusqueda(e.target.value)}
+              placeholder="Buscar por N.° hab., huésped o C.I...."
+              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs focus:ring-2 focus:ring-amber-500"
+            />
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr className="bg-slate-50 text-slate-600 text-xs uppercase border-b border-slate-200">
+                <th className="py-3 px-4 font-bold">N.° Estadía</th>
+                <th className="py-3 px-4 font-bold">Huésped / C.I.</th>
+                <th className="py-3 px-4 font-bold">Hab.</th>
+                <th className="py-3 px-4 font-bold">Modalidad</th>
+                <th className="py-3 px-4 font-bold">Ingreso</th>
+                <th className="py-3 px-4 font-bold">Importe Total</th>
+                <th className="py-3 px-4 font-bold">Estado</th>
+                <th className="py-3 px-4 font-bold text-right">Acción</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {estadiasFiltradas.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-6 text-center text-xs text-slate-500">
+                    No se encontraron registros para el criterio seleccionado.
+                  </td>
+                </tr>
+              ) : (
+                estadiasFiltradas.map((est) => (
+                  <tr
+                    key={est.id}
+                    className={`transition ${
+                      estadiaSeleccionadaId === est.id ? 'bg-amber-50' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <td className="py-3 px-4 font-mono text-xs font-bold text-slate-700">
+                      {est.id}
+                    </td>
+                    <td className="py-3 px-4">
+                      <p className="font-semibold text-slate-900">{est.huesped.nombreCompleto}</p>
+                      <p className="text-xs text-slate-500">
+                        C.I.: {est.huesped.ci}
+                        {est.huesped.tieneAcompanante &&
+                          ` • Acomp.: ${est.huesped.acompananteNombre}`}
+                      </p>
+                    </td>
+                    <td className="py-3 px-4 font-bold text-slate-900">
+                      N.° {est.habitacionNumero}
+                    </td>
+                    <td className="py-3 px-4">
+                      <span
+                        className={`text-xs font-semibold px-2.5 py-0.5 rounded-full ${
+                          est.modalidad === 'MOMENTANEO'
+                            ? 'bg-purple-100 text-purple-800'
+                            : 'bg-sky-100 text-sky-800'
+                        }`}
+                      >
+                        {est.modalidad === 'MOMENTANEO' ? 'Momentáneo' : 'Pernocte'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-xs font-mono">
+                      {formatearFechaHoraDisplay(est.fechaIngreso, est.horaIngreso)}
+                    </td>
+                    <td className="py-3 px-4 font-bold text-slate-800">
+                      Bs. {est.importeTotal.toFixed(2)}
+                    </td>
+                    <td className="py-3 px-4">
+                      {est.estado === 'ACTIVA' ? (
+                        <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+                          ACTIVA
+                        </span>
+                      ) : (
+                        <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-200 text-slate-700">
+                          FINALIZADA
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      {est.estado === 'ACTIVA' ? (
+                        <button
+                          onClick={() => handleSeleccionarEstadia(est)}
+                          className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Registrar Salida
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-500 font-mono">
+                          Salida: {est.fechaSalida} {est.horaSalida}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* FORMULARIO DE REGISTRO DE SALIDA Y CÁLCULO DE RECARGOS (MOCKUP 3) */}
+      {estadiaSeleccionada && calculoSalida && (
+        <section className="bg-white rounded-2xl border-2 border-slate-900 shadow-md p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+            <h2 className="text-base font-bold text-slate-900 uppercase tracking-wide flex items-center gap-2">
+              <Clock className="w-5 h-5 text-amber-500" />
+              Registro de Salida • Estadía {estadiaSeleccionada.id}
+            </h2>
+            <span className="text-xs font-bold px-3 py-1 rounded-full bg-slate-100 text-slate-800">
+              Habitación N.° {estadiaSeleccionada.habitacionNumero} • Huésped:{' '}
+              {estadiaSeleccionada.huesped.nombreCompleto}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Fecha de Salida *
+              </label>
+              <input
+                type="date"
+                value={fechaSalida}
+                onChange={(e) => {
+                  setFechaSalida(e.target.value);
+                  setPagoAdicionalConfirmado(false);
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Hora de Salida *
+              </label>
+              <input
+                type="time"
+                value={horaSalida}
+                onChange={(e) => {
+                  setHoraSalida(e.target.value);
+                  setPagoAdicionalConfirmado(false);
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+              <span className="block text-[11px] font-semibold uppercase text-slate-500">
+                Tiempo Transcurrido
+              </span>
+              <span className="text-sm font-bold text-slate-900">
+                {calculoSalida.textoTranscurrido}
+              </span>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+              <span className="block text-[11px] font-semibold uppercase text-slate-500">
+                Regla Tolerancia Momentáneo
+              </span>
+              <span className="text-xs font-bold text-slate-800">
+                2 horas + 10 min tolerancia (Bs. 20/h extra)
+              </span>
+            </div>
+          </div>
+
+          {/* RESULTADO DE RECARGO */}
+          <div
+            className={`p-4 rounded-xl border ${
+              calculoSalida.recargo > 0
+                ? 'bg-amber-50 border-amber-300'
+                : 'bg-emerald-50 border-emerald-200'
+            } flex flex-col md:flex-row md:items-center justify-between gap-4`}
+          >
+            <div className="space-y-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                Recargo Aplicable Calculado (RF-06):
+              </p>
+              <p className="text-2xl font-extrabold text-slate-950">
+                Bs. {calculoSalida.recargo.toFixed(2)}
+              </p>
+              <p className="text-xs text-slate-700">{calculoSalida.detalle}</p>
+            </div>
+
+            {calculoSalida.recargo > 0 && (
+              <div className="bg-white p-3.5 rounded-xl border border-amber-300 space-y-2.5 min-w-[270px]">
+                <p className="text-xs font-bold text-slate-800">
+                  Cobro de Pago Adicional Obligatorio:
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMedioPagoAdicional('EFECTIVO');
+                      setPagoAdicionalConfirmado(false);
+                    }}
+                    className={`flex-1 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                      medioPagoAdicional === 'EFECTIVO'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-slate-50 text-slate-700 border-slate-300'
+                    }`}
+                  >
+                    Efectivo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMedioPagoAdicional('QR');
+                      setPagoAdicionalConfirmado(false);
+                    }}
+                    className={`flex-1 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                      medioPagoAdicional === 'QR'
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-slate-50 text-slate-700 border-slate-300'
+                    }`}
+                  >
+                    QR (Manual)
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPagoAdicionalConfirmado(true)}
+                  className={`w-full py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    pagoAdicionalConfirmado
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-900 hover:bg-slate-800 text-white'
+                  }`}
+                >
+                  {pagoAdicionalConfirmado
+                    ? `✓ Pago adicional confirmado (${medioPagoAdicional})`
+                    : `Registrar y confirmar pago adicional (Bs. ${calculoSalida.recargo})`}
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+            <p className="text-xs text-slate-600">
+              <strong>RESULTADO:</strong> Al confirmar la salida, se registra la hora y la
+              habitación pasa automáticamente al estado{' '}
+              <span className="font-bold text-amber-700">EN LIMPIEZA</span>.
+            </p>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setEstadiaSeleccionadaId('')}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => setRecargoCalculadoManual(true)}
+                className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                Recalcular recargo
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmarSalidaSubmit}
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm cursor-pointer"
+              >
+                ✓ Confirmar salida
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 10. VISTA 4: ADMINISTRACIÓN (TARIFAS, LIMPIEZA, MANTENIMIENTO Y USUARIOS)
+// ============================================================================
+
+interface VistaAdministracionProps {
+  usuarioActual: Usuario;
+  usuarios: Usuario[];
+  habitaciones: Habitacion[];
+  tarifas: Tarifa[];
+  mantenimientos: Mantenimiento[];
+  onRegistrarUsuario: (usuario: Usuario) => void;
+  onActualizarUsuario: (usuario: Usuario) => void;
+  onGuardarTarifa: (tarifa: Tarifa) => void;
+  onRegistrarInspeccion: (
+    habitacionId: string,
+    conDesperfectos: boolean,
+    observaciones: string,
+    descripcionDesperfecto: string
+  ) => void;
+  onActualizarMantenimiento: (mnt: Mantenimiento, habilitarHabitacion: boolean) => void;
+  onRegistrarMantenimientoDirecto: (mnt: Mantenimiento) => void;
+  onError: (msg: string) => void;
+}
+
+function VistaAdministracion({
+  usuarioActual,
+  usuarios,
+  habitaciones,
+  tarifas,
+  mantenimientos,
+  onRegistrarUsuario,
+  onActualizarUsuario,
+  onGuardarTarifa,
+  onRegistrarInspeccion,
+  onActualizarMantenimiento,
+  onRegistrarMantenimientoDirecto,
+  onError,
+}: VistaAdministracionProps) {
+  const esPropietaria = usuarioActual.rol === 'PROPIETARIA';
+
+  // --- D. Gestión de Usuarios (Clase UML: Usuario - Solo Propietaria) ---
+  const [usrNombre, setUsrNombre] = useState('');
+  const [usrUsername, setUsrUsername] = useState('');
+  const [usrPassword, setUsrPassword] = useState('');
+  const [usrRol, setUsrRol] = useState<RolUsuario>('RECEPCIONISTA');
+  const [usuarioEditando, setUsuarioEditando] = useState<Usuario | null>(null);
+
+  const handleGuardarUsuario = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!esPropietaria) {
+      onError('Acceso denegado: Solo la Propietaria puede administrar usuarios.');
+      return;
+    }
+    if (!usrNombre.trim() || !usrUsername.trim() || !usrPassword.trim()) {
+      onError('Complete nombre, usuario y contraseña.');
+      return;
+    }
+
+    const usernameLimpio = usrUsername.trim().toLowerCase();
+
+    if (usuarioEditando) {
+      const duplicado = usuarios.some(
+        (u) => u.id !== usuarioEditando.id && u.username.toLowerCase() === usernameLimpio
+      );
+      if (duplicado) {
+        onError('Ya existe otro usuario registrado con ese nombre de acceso.');
+        return;
+      }
+      onActualizarUsuario({
+        ...usuarioEditando,
+        nombre: usrNombre.trim(),
+        username: usernameLimpio,
+        password: usrPassword.trim(),
+        rol: usrRol,
+      });
+      setUsuarioEditando(null);
+    } else {
+      const duplicado = usuarios.some((u) => u.username.toLowerCase() === usernameLimpio);
+      if (duplicado) {
+        onError('El nombre de usuario ya está en uso.');
+        return;
+      }
+      const nuevoUsuario: Usuario = {
+        id: `USR-${String(usuarios.length + 1).padStart(2, '0')}-${Math.floor(10 + Math.random() * 89)}`,
+        nombre: usrNombre.trim(),
+        username: usernameLimpio,
+        password: usrPassword.trim(),
+        rol: usrRol,
+        activo: true,
+      };
+      onRegistrarUsuario(nuevoUsuario);
+    }
+
+    setUsrNombre('');
+    setUsrUsername('');
+    setUsrPassword('');
+    setUsrRol('RECEPCIONISTA');
+  };
+
+  const iniciarEdicionUsuario = (u: Usuario) => {
+    setUsuarioEditando(u);
+    setUsrNombre(u.nombre);
+    setUsrUsername(u.username);
+    setUsrPassword(u.password);
+    setUsrRol(u.rol);
+  };
+
+  const cancelarEdicionUsuario = () => {
+    setUsuarioEditando(null);
+    setUsrNombre('');
+    setUsrUsername('');
+    setUsrPassword('');
+    setUsrRol('RECEPCIONISTA');
+  };
+
+  const toggleEstadoUsuario = (u: Usuario) => {
+    if (u.id === usuarioActual.id) {
+      onError('No puede desactivar su propia cuenta mientras tiene la sesión iniciada.');
+      return;
+    }
+    onActualizarUsuario({
+      ...u,
+      activo: !u.activo,
+    });
+  };
+
+  // --- A. Administración de Tarifas (Solo Propietaria, RF-04) ---
+  const [tarModalidad, setTarModalidad] = useState<ModalidadHospedaje>('MOMENTANEO');
+  const [tarTipoBano, setTarTipoBano] = useState<TipoBano>('COMPARTIDO');
+  const [tarImporte, setTarImporte] = useState<string>('40');
+  const [tarFechaVigencia, setTarFechaVigencia] = useState<string>(getHoyISO());
+  const [tarVigente, setTarVigente] = useState<boolean>(true);
+  const [mostrarHistorialTarifas, setMostrarHistorialTarifas] = useState<boolean>(true);
+
+  const unidadCobroSegunModalidad: UnidadCobro =
+    tarModalidad === 'MOMENTANEO' ? 'POR_HABITACION' : 'POR_PERSONA';
+
+  const handleGuardarTarifaSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!esPropietaria) {
+      onError('Acceso denegado: Solo la Propietaria puede administrar y actualizar tarifas.');
+      return;
+    }
+    const monto = parseFloat(tarImporte);
+    if (isNaN(monto) || monto <= 0) {
+      onError('Ingrese un importe válido mayor a Bs. 0.');
+      return;
+    }
+    const nueva: Tarifa = {
+      id: `TAR-${String(tarifas.length + 1).padStart(2, '0')}`,
+      modalidad: tarModalidad,
+      tipoBano: tarTipoBano,
+      importe: monto,
+      unidadCobro: unidadCobroSegunModalidad,
+      fechaVigencia: tarFechaVigencia,
+      vigente: tarVigente,
+    };
+    onGuardarTarifa(nueva);
+  };
+
+  // --- B. Control de Limpieza e Inspección (RF-09) ---
+  const habitacionesEnLimpieza = useMemo(
+    () => habitaciones.filter((h) => h.estado === 'EN_LIMPIEZA'),
+    [habitaciones]
+  );
+  const [habLimpiezaId, setHabLimpiezaId] = useState<string>(
+    habitacionesEnLimpieza[0]?.id || ''
+  );
+  const [conDesperfectos, setConDesperfectos] = useState<boolean>(false);
+  const [observacionesInspeccion, setObservacionesInspeccion] = useState<string>('');
+  const [descripcionDesperfectoInspeccion, setDescripcionDesperfectoInspeccion] =
+    useState<string>('');
+
+  useEffect(() => {
+    if (!habitacionesEnLimpieza.some((h) => h.id === habLimpiezaId)) {
+      setHabLimpiezaId(habitacionesEnLimpieza[0]?.id || '');
+    }
+  }, [habitacionesEnLimpieza, habLimpiezaId]);
+
+  const handleInspeccionSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!habLimpiezaId) {
+      onError('No hay habitaciones en estado EN LIMPIEZA seleccionadas.');
+      return;
+    }
+    if (conDesperfectos && !descripcionDesperfectoInspeccion.trim()) {
+      onError('Debe describir el desperfecto detectado para enviar la habitación a mantenimiento.');
+      return;
+    }
+    onRegistrarInspeccion(
+      habLimpiezaId,
+      conDesperfectos,
+      observacionesInspeccion,
+      descripcionDesperfectoInspeccion
+    );
+    setObservacionesInspeccion('');
+    setDescripcionDesperfectoInspeccion('');
+    setConDesperfectos(false);
+  };
+
+  // --- C. Mantenimiento (RF-09) ---
+  const habitacionesDisponiblesParaMnt = useMemo(
+    () => habitaciones.filter((h) => h.estado === 'DISPONIBLE' || h.estado === 'EN_LIMPIEZA'),
+    [habitaciones]
+  );
+  const [nuevoMntHabId, setNuevoMntHabId] = useState<string>('');
+  const [nuevoMntDesc, setNuevoMntDesc] = useState<string>('');
+  const [nuevoMntComunicacion, setNuevoMntComunicacion] = useState<'REGISTRADA' | 'PENDIENTE'>(
+    'REGISTRADA'
+  );
+
+  const handleCrearMantenimientoDirecto = (e: React.FormEvent) => {
+    e.preventDefault();
+    const hab = habitaciones.find((h) => h.id === nuevoMntHabId);
+    if (!hab) {
+      onError('Seleccione una habitación para registrar en mantenimiento.');
+      return;
+    }
+    if (!nuevoMntDesc.trim()) {
+      onError('Ingrese la descripción del desperfecto.');
+      return;
+    }
+    const mnt: Mantenimiento = {
+      id: `MNT-${String(mantenimientos.length + 1).padStart(3, '0')}`,
+      habitacionId: hab.id,
+      habitacionNumero: hab.numero,
+      descripcionDesperfecto: nuevoMntDesc.trim(),
+      observaciones: 'Reporte directo desde módulo de mantenimiento.',
+      fechaReporte: getHoyISO(),
+      estado: 'PENDIENTE',
+      comunicacionPropietaria: nuevoMntComunicacion,
+      reportadoPor: usuarioActual.nombre,
+    };
+    onRegistrarMantenimientoDirecto(mnt);
+    setNuevoMntHabId('');
+    setNuevoMntDesc('');
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="text-xs font-semibold tracking-wider uppercase text-slate-600">
+        INICIO &gt; ADMINISTRACIÓN &gt; TARIFAS, LIMPIEZA, MANTENIMIENTO Y USUARIOS
+      </div>
+
+      {/* SECCIÓN A: ADMINISTRACIÓN DE TARIFAS (ACCESO: PROPIETARIA) */}
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-bold text-slate-900 uppercase tracking-wide">
+              A. Administración de Tarifas
+            </h2>
+            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+              Acceso: PROPIETARIA
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setMostrarHistorialTarifas((prev) => !prev)}
+            className="text-xs font-semibold text-slate-600 hover:text-slate-900 underline cursor-pointer"
+          >
+            {mostrarHistorialTarifas ? 'Ocultar tabla de tarifas' : 'Consultar historial de tarifas'}
+          </button>
+        </div>
+
+        {!esPropietaria && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
+            <Lock className="w-4 h-4 shrink-0 text-amber-700" />
+            <span>
+              Modo solo lectura: Ha ingresado como <strong>Recepcionista</strong>. Únicamente la{' '}
+              <strong>Propietaria</strong> puede modificar o registrar tarifas vigentes.
+            </span>
+          </div>
+        )}
+
+        {esPropietaria && (
+          <form
+            onSubmit={handleGuardarTarifaSubmit}
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 items-end bg-slate-50 p-4 rounded-xl border border-slate-200"
+          >
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Modalidad</label>
+              <select
+                value={tarModalidad}
+                onChange={(e) => setTarModalidad(e.target.value as ModalidadHospedaje)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+              >
+                <option value="MOMENTANEO">Momentáneo</option>
+                <option value="PERNOCTE">Pernocte</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Tipo de Baño
+              </label>
+              <select
+                value={tarTipoBano}
+                onChange={(e) => setTarTipoBano(e.target.value as TipoBano)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+              >
+                <option value="COMPARTIDO">Compartido</option>
+                <option value="PRIVADO">Privado</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Importe (Bs.) *
+              </label>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                required
+                value={tarImporte}
+                onChange={(e) => setTarImporte(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Unidad de Cobro
+              </label>
+              <input
+                type="text"
+                readOnly
+                value={
+                  unidadCobroSegunModalidad === 'POR_HABITACION'
+                    ? 'Por habitación'
+                    : 'Por persona'
+                }
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-100 text-xs font-semibold text-slate-700"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Fecha de Vigencia
+              </label>
+              <input
+                type="date"
+                required
+                value={tarFechaVigencia}
+                onChange={(e) => setTarFechaVigencia(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+              />
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                className="w-full py-2 px-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition cursor-pointer"
+              >
+                Registrar / Actualizar
+              </button>
+            </div>
+          </form>
+        )}
+
+        {mostrarHistorialTarifas && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="bg-slate-50 text-slate-600 uppercase border-b border-slate-200">
+                  <th className="py-2.5 px-3">ID</th>
+                  <th className="py-2.5 px-3">Modalidad</th>
+                  <th className="py-2.5 px-3">Tipo de Baño</th>
+                  <th className="py-2.5 px-3">Importe</th>
+                  <th className="py-2.5 px-3">Unidad de Cobro</th>
+                  <th className="py-2.5 px-3">Vigencia</th>
+                  <th className="py-2.5 px-3">Estado</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {tarifas.map((t) => (
+                  <tr key={t.id} className={t.vigente ? 'bg-white' : 'bg-slate-50 opacity-65'}>
+                    <td className="py-2.5 px-3 font-mono font-semibold">{t.id}</td>
+                    <td className="py-2.5 px-3 font-semibold">{t.modalidad}</td>
+                    <td className="py-2.5 px-3">{t.tipoBano}</td>
+                    <td className="py-2.5 px-3 font-bold text-slate-900">
+                      Bs. {t.importe.toFixed(2)}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      {t.unidadCobro === 'POR_HABITACION' ? 'Por habitación' : 'Por persona'}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono">{t.fechaVigencia}</td>
+                    <td className="py-2.5 px-3">
+                      {t.vigente ? (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+                          Vigente
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 font-semibold">
+                          Inactiva
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* SECCIÓN B: CONTROL DE LIMPIEZA E INSPECCIÓN (ACCESO: RECEPCIONISTA) */}
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-bold text-slate-900 uppercase tracking-wide">
+              B. Control de Limpieza e Inspección
+            </h2>
+            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-900 border border-sky-200">
+              Acceso: RECEPCIONISTA / PROPIETARIA
+            </span>
+          </div>
+          <span className="text-xs font-semibold text-amber-700">
+            Habitaciones en limpieza pendientes: {habitacionesEnLimpieza.length}
+          </span>
+        </div>
+
+        {habitacionesEnLimpieza.length === 0 ? (
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+            Actualmente no existen habitaciones en estado <strong>EN LIMPIEZA</strong>. Cuando un
+            huésped registre su salida, la habitación aparecerá aquí automáticamente.
+          </div>
+        ) : (
+          <form onSubmit={handleInspeccionSubmit} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Habitación en Limpieza *
+                </label>
+                <select
+                  value={habLimpiezaId}
+                  onChange={(e) => setHabLimpiezaId(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white"
+                >
+                  {habitacionesEnLimpieza.map((h) => (
+                    <option key={h.id} value={h.id}>
+                      Habitación N.° {h.numero} ({h.tipoBano})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Estado Actual
+                </label>
+                <div className="px-3 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
+                  EN LIMPIEZA
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Resultado de Inspección *
+                </label>
+                <select
+                  value={conDesperfectos ? 'CON_DESPERFECTOS' : 'SIN_DESPERFECTOS'}
+                  onChange={(e) => setConDesperfectos(e.target.value === 'CON_DESPERFECTOS')}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
+                >
+                  <option value="SIN_DESPERFECTOS">Sin desperfectos (Habilitar)</option>
+                  <option value="CON_DESPERFECTOS">Con desperfectos (A Mantenimiento)</option>
+                </select>
+              </div>
+            </div>
+
+            {conDesperfectos && (
+              <div>
+                <label className="block text-xs font-semibold text-rose-800 mb-1">
+                  Descripción del Desperfecto Detectado *
+                </label>
+                <input
+                  type="text"
+                  required={conDesperfectos}
+                  value={descripcionDesperfectoInspeccion}
+                  onChange={(e) => setDescripcionDesperfectoInspeccion(e.target.value)}
+                  placeholder="Ej. Ducha obstruida, foco quemado o chapa dañada..."
+                  className="w-full px-3 py-2 rounded-xl border border-rose-300 bg-rose-50/40 text-sm"
+                />
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-3 items-end">
+              <div className="flex-1 w-full">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Observaciones de Limpieza / Inspección
+                </label>
+                <input
+                  type="text"
+                  value={observacionesInspeccion}
+                  onChange={(e) => setObservacionesInspeccion(e.target.value)}
+                  placeholder="Observaciones adicionales..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer shrink-0"
+              >
+                ✓ Registrar inspección
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
+      {/* SECCIÓN C: MANTENIMIENTO Y REGLAS DE ESTADO */}
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 space-y-5">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <h2 className="text-base font-bold text-slate-900 uppercase tracking-wide flex items-center gap-2">
+            <Wrench className="w-4 h-4 text-slate-700" />
+            C. Mantenimiento y Reparaciones
+          </h2>
+        </div>
+
+        {/* Registrar reporte directo de mantenimiento */}
+        <form
+          onSubmit={handleCrearMantenimientoDirecto}
+          className="grid grid-cols-1 sm:grid-cols-12 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200 items-end"
+        >
+          <div className="sm:col-span-3">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Habitación *
+            </label>
+            <select
+              value={nuevoMntHabId}
+              onChange={(e) => setNuevoMntHabId(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+            >
+              <option value="">-- Seleccionar N.° --</option>
+              {habitacionesDisponiblesParaMnt.map((h) => (
+                <option key={h.id} value={h.id}>
+                  Hab. {h.numero} ({h.estado})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="sm:col-span-5">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Descripción del Desperfecto *
+            </label>
+            <input
+              type="text"
+              value={nuevoMntDesc}
+              onChange={(e) => setNuevoMntDesc(e.target.value)}
+              placeholder="Detalle de la falla o reparación requerida..."
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+            />
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Com. Propietaria
+            </label>
+            <select
+              value={nuevoMntComunicacion}
+              onChange={(e) =>
+                setNuevoMntComunicacion(e.target.value as 'REGISTRADA' | 'PENDIENTE')
+              }
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+            >
+              <option value="REGISTRADA">Registrada</option>
+              <option value="PENDIENTE">Pendiente</option>
+            </select>
+          </div>
+
+          <div className="sm:col-span-2">
+            <button
+              type="submit"
+              className="w-full py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Registrar
+            </button>
+          </div>
+        </form>
+
+        {/* Lista de órdenes de mantenimiento */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="bg-slate-50 text-slate-600 uppercase border-b border-slate-200">
+                <th className="py-2.5 px-3">ID</th>
+                <th className="py-2.5 px-3">Hab.</th>
+                <th className="py-2.5 px-3">Desperfecto</th>
+                <th className="py-2.5 px-3">Com. Propietaria</th>
+                <th className="py-2.5 px-3">Estado Reparación</th>
+                <th className="py-2.5 px-3 text-right">Acciones</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {mantenimientos.map((m) => {
+                const habActual = habitaciones.find((h) => h.id === m.habitacionId);
+                const sigueEnMantenimiento = habActual?.estado === 'EN_MANTENIMIENTO';
+                return (
+                  <tr key={m.id}>
+                    <td className="py-3 px-3 font-mono font-bold">{m.id}</td>
+                    <td className="py-3 px-3 font-bold">Hab. {m.habitacionNumero}</td>
+                    <td className="py-3 px-3">
+                      <p className="font-semibold text-slate-800">{m.descripcionDesperfecto}</p>
+                      <p className="text-[11px] text-slate-500">Reportado: {m.fechaReporte}</p>
+                    </td>
+                    <td className="py-3 px-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full font-semibold ${
+                          m.comunicacionPropietaria === 'REGISTRADA'
+                            ? 'bg-sky-100 text-sky-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {m.comunicacionPropietaria}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3">
+                      <select
+                        value={m.estado}
+                        onChange={(e) =>
+                          onActualizarMantenimiento(
+                            { ...m, estado: e.target.value as EstadoMantenimiento },
+                            false
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-semibold"
+                      >
+                        <option value="PENDIENTE">Pendiente</option>
+                        <option value="EN_REPARACION">En reparación</option>
+                        <option value="REPARADO">Reparado</option>
+                      </select>
+                    </td>
+                    <td className="py-3 px-3 text-right">
+                      {sigueEnMantenimiento ? (
+                        <button
+                          type="button"
+                          disabled={m.estado !== 'REPARADO'}
+                          onClick={() => onActualizarMantenimiento(m, true)}
+                          className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                            m.estado === 'REPARADO'
+                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                              : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                          }`}
+                          title={
+                            m.estado !== 'REPARADO'
+                              ? 'Cambie el estado a REPARADO antes de habilitar'
+                              : 'Habilitar habitación como DISPONIBLE'
+                          }
+                        >
+                          <UserCheck className="w-3.5 h-3.5 inline mr-1" />
+                          Habilitar habitación
+                        </button>
+                      ) : (
+                        <span className="text-emerald-700 font-bold">✓ Habilitada</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {/* REGLAS DE ESTADO (SEGÚN MOCKUP 4) */}
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs text-slate-600 space-y-1">
+          <p className="font-bold text-slate-800 uppercase">Reglas de Estado:</p>
+          <p>
+            • Sin desperfectos: <span className="font-mono font-semibold">EN LIMPIEZA &gt; DISPONIBLE</span>.
+          </p>
+          <p>
+            • Con desperfectos:{' '}
+            <span className="font-mono font-semibold">
+              EN LIMPIEZA &gt; MANTENIMIENTO &gt; DISPONIBLE
+            </span>{' '}
+            (únicamente tras reparación y habilitación).
+          </p>
+        </div>
+      </section>
+
+      {/* SECCIÓN D: ADMINISTRACIÓN DE USUARIOS Y PERMISOS (CLASE UML: USUARIO) */}
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-bold text-slate-900 uppercase tracking-wide flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-slate-700" />
+              D. Gestión de Usuarios y Credenciales
+            </h2>
+            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+              Acceso: PROPIETARIA
+            </span>
+          </div>
+          <span className="text-xs text-slate-500">
+            Total registrados: <strong>{usuarios.length}</strong>
+          </span>
+        </div>
+
+        {!esPropietaria ? (
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3 text-sm text-slate-600">
+            <Lock className="w-5 h-5 text-slate-400 shrink-0" />
+            <div>
+              <p className="font-semibold text-slate-800">
+                Módulo restringido al rol de Propietaria
+              </p>
+              <p className="text-xs">
+                Inicie sesión como <strong>Propietaria</strong> para crear cuentas de
+                recepcionistas, cambiar contraseñas o activar/desactivar accesos.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <>
+            <form
+              onSubmit={handleGuardarUsuario}
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200 items-end"
+            >
+              <div className="lg:col-span-4">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Nombre Completo *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={usrNombre}
+                  onChange={(e) => setUsrNombre(e.target.value)}
+                  placeholder="Ej. Carla Quispe (Recepción)"
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm"
+                />
+              </div>
+
+              <div className="lg:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Usuario (Login) *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={usrUsername}
+                  onChange={(e) => setUsrUsername(e.target.value)}
+                  placeholder="Ej. recepcion2"
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm"
+                />
+              </div>
+
+              <div className="lg:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Contraseña *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={usrPassword}
+                  onChange={(e) => setUsrPassword(e.target.value)}
+                  placeholder="Clave de acceso"
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm font-mono"
+                />
+              </div>
+
+              <div className="lg:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Rol Asignado *
+                </label>
+                <select
+                  value={usrRol}
+                  onChange={(e) => setUsrRol(e.target.value as RolUsuario)}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm font-medium"
+                >
+                  <option value="RECEPCIONISTA">RECEPCIONISTA</option>
+                  <option value="PROPIETARIA">PROPIETARIA</option>
+                </select>
+              </div>
+
+              <div className="lg:col-span-2 flex gap-1.5">
+                <button
+                  type="submit"
+                  className="flex-1 py-2 px-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition cursor-pointer"
+                >
+                  {usuarioEditando ? 'Guardar cambios' : 'Crear usuario'}
+                </button>
+                {usuarioEditando && (
+                  <button
+                    type="button"
+                    onClick={cancelarEdicionUsuario}
+                    className="py-2 px-2.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-xl text-xs font-bold cursor-pointer"
+                    title="Cancelar edición"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </form>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="bg-slate-50 text-slate-600 uppercase border-b border-slate-200">
+                    <th className="py-2.5 px-3">ID</th>
+                    <th className="py-2.5 px-3">Nombre</th>
+                    <th className="py-2.5 px-3">Usuario</th>
+                    <th className="py-2.5 px-3">Contraseña</th>
+                    <th className="py-2.5 px-3">Rol</th>
+                    <th className="py-2.5 px-3">Estado</th>
+                    <th className="py-2.5 px-3 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {usuarios.map((u) => (
+                    <tr key={u.id} className={!u.activo ? 'bg-slate-50 opacity-60' : 'bg-white'}>
+                      <td className="py-2.5 px-3 font-mono font-semibold text-slate-600">{u.id}</td>
+                      <td className="py-2.5 px-3 font-semibold text-slate-900">{u.nombre}</td>
+                      <td className="py-2.5 px-3 font-mono">{u.username}</td>
+                      <td className="py-2.5 px-3 font-mono text-slate-500">{u.password}</td>
+                      <td className="py-2.5 px-3">
+                        <span
+                          className={`px-2 py-0.5 rounded-full font-bold text-[11px] ${
+                            u.rol === 'PROPIETARIA'
+                              ? 'bg-amber-100 text-amber-900'
+                              : 'bg-sky-100 text-sky-900'
+                          }`}
+                        >
+                          {u.rol}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {u.activo ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+                            Activo
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-bold">
+                            Inactivo
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => iniciarEdicionUsuario(u)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer"
+                        >
+                          Editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleEstadoUsuario(u)}
+                          className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer ${
+                            u.activo
+                              ? 'bg-rose-50 hover:bg-rose-100 text-rose-700'
+                              : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                          }`}
+                        >
+                          {u.activo ? 'Desactivar' : 'Activar'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
